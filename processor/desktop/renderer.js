@@ -286,6 +286,7 @@ function drawJobs(jobs = []) {
   });
   $("jobsBody").replaceChildren(...rows);
   $("jobsEmpty").hidden = rows.length > 0;
+  $("jobsScroll").hidden = rows.length === 0;
 }
 function draw(status) {
   const previous = current.configChange;
@@ -336,9 +337,12 @@ function draw(status) {
     "online",
     status.connected && !status.paused,
   );
+  $("activity").hidden = status.running === 0;
   $("activity").textContent = "Заданий в работе: " + status.running;
   paintDot("chipSite", status.phase === "error" ? "error" : status.paused ? "stopped" : status.connected ? "idle" : status.phase === "connecting" ? "connecting" : "stopped");
-  $("detail").textContent = status.message || "";
+  const connectionEcho = /подключено к серверу|подключаемся к серверу/i.test(status.message || "");
+  $("detail").hidden = !status.message || (connectionEcho && status.phase !== "error");
+  $("detail").textContent = $("detail").hidden ? "" : status.message;
   $("workState").textContent = waiting || applying
     ? "Приём новых заданий приостановлен для изменения настроек"
     : status.phase === "stopping"
@@ -346,7 +350,7 @@ function draw(status) {
     : status.running > 0
       ? (status.paused ? "Текущие задания завершаются · новые на паузе" : "Выполняем задания")
       : status.paused ? "Приём заданий на паузе"
-      : status.connected ? "Ожидаем задания от сервера"
+      : status.connected ? "Нет активных заданий"
       : status.phase === "connecting" ? "Подключаемся к серверу"
       : "Обработчик не запущен";
   $("start").disabled = active || busy || applying || blocked;
@@ -769,6 +773,9 @@ const ciNotice = $("ciNotice");
 let ciRepos = [];
 let ciBusy = false;
 let ciDiskState = null;
+let ciBulkLine = "";
+let ciRetryIds = [];
+let ciRetryKind = "";
 function ciEntryInput(root) {
   const result = { id: root.dataset.id };
   for (const key of ["repository", "distribution", "directory", "name"]) result[key] = root.querySelector(`[name="${key}"]`).value;
@@ -822,12 +829,16 @@ function ciDrawDashboard() {
     row.append(dot, title, detail);
     return row;
   }));
-  const active = ciRepos.filter(repo => ["idle", "busy", "connecting"].includes(ciPhase(repo.status))).length;
-  $("dashCiStop").disabled = active === 0;
-  // A failed autostart must be readable without unfolding the card.
+  const live = ["idle", "busy", "connecting"];
+  const startable = ciRepos.filter(repo => repo.enabled !== false && repo.repository && !live.includes(ciPhase(repo.status))).length;
+  const stoppable = ciRepos.filter(repo => live.includes(ciPhase(repo.status))).length;
+  $("dashCiStart").disabled = ciBusy || startable === 0;
+  $("dashCiStop").disabled = ciBusy || stoppable === 0;
+  $("dashCiRetry").hidden = ciBusy || ciRetryIds.length === 0;
+  $("dashCiRetry").disabled = ciBusy || ciRetryIds.length === 0;
   const failed = ciRepos.find(repo => ciPhase(repo.status) === "error");
-  $("dashCiLine").textContent = failed ? (failed.repository || failed.name) + ": " + (failed.status.message || "Ошибка runner.") : "";
-  if (phase === "busy" || phase === "error") $("ciDash").open = true;
+  $("dashCiLine").textContent = ciBulkLine || (failed ? (failed.repository || failed.name) + ": " + (failed.status.message || "Ошибка runner.") : "");
+  if (phase === "busy" || phase === "error" || ciBulkLine) $("ciDash").open = true;
 }
 function ciRootFor(id) { return ciList.querySelector(`.ci-entry[data-id="${id}"]`); }
 function renderCiList() {
@@ -843,23 +854,84 @@ function renderCiList() {
   ciDrawDashboard();
   if (ciDiskState) ciPaintDisk(ciDiskState);
 }
+function ciLockControls(locked) {
+  ciList.querySelectorAll("button,input").forEach(input => input.disabled = locked);
+  $("ciAdd").disabled = locked;
+  $("ciEnabled").disabled = locked;
+  document.querySelectorAll(".ci-retarget").forEach(button => { button.disabled = locked || !ciDiskState?.needsRetarget; });
+  $("dashCiStart").disabled = true;
+  $("dashCiStop").disabled = true;
+  $("dashCiRetry").disabled = true;
+}
 async function ciAction(notice, callback) {
   if (ciBusy) return;
   ciBusy = true;
-  ciList.querySelectorAll("button,input").forEach(input => input.disabled = true);
-  $("ciAdd").disabled = true;
-  $("ciEnabled").disabled = true;
-  document.querySelectorAll(".ci-retarget").forEach(button => { button.disabled = true; });
+  ciLockControls(true);
   notice.textContent = "Выполняем действие…";
   try { await callback(); }
   catch (error) { notice.textContent = error.message; }
   finally {
     ciBusy = false;
-    ciList.querySelectorAll("button,input").forEach(input => input.disabled = false);
-    $("ciAdd").disabled = false;
-    $("ciEnabled").disabled = false;
+    ciLockControls(false);
+    ciDrawDashboard();
     void ciRefreshDisk().catch(() => {});
   }
+}
+function ciFormatBulk(kind, results) {
+  const count = outcome => results.filter(item => item.outcome === outcome).length;
+  const named = outcome => results.filter(item => item.outcome === outcome).map(item => item.name + (item.message ? " — " + item.message : "")).join("; ");
+  const parts = kind === "start"
+    ? ["Запущено: " + count("started"), count("skipped") ? "уже работают: " + count("skipped") : "", count("disabled") ? "выключены: " + count("disabled") : ""]
+    : ["Остановлено: " + count("stopped")];
+  if (count("blocked")) parts.push("блокирует сборка: " + named("blocked"));
+  if (count("error")) parts.push("ошибки: " + named("error"));
+  return parts.filter(Boolean).join(". ") + ".";
+}
+async function ciBulk(kind, ids) {
+  if (ciBusy) return;
+  const live = ["idle", "busy", "connecting"];
+  const repos = (ids ? ciRepos.filter(repo => ids.includes(repo.id)) : ciRepos);
+  if (!repos.length) {
+    ciBulkLine = "Нет сохранённых репозиториев.";
+    ciDrawDashboard();
+    return;
+  }
+  ciBusy = true;
+  ciLockControls(true);
+  ciBulkLine = kind === "start" ? "Запускаем сборки…" : "Останавливаем сборки…";
+  $("dashCiLine").textContent = ciBulkLine;
+  const results = [];
+  await Promise.all(repos.map(async repo => {
+    const phase = ciPhase(repo.status);
+    const name = repo.repository || repo.name || "Репозиторий";
+    if (kind === "start") {
+      if (repo.enabled === false) return results.push({ id: repo.id, name, outcome: "disabled", message: "приём сборок выключен" });
+      if (!repo.repository) return results.push({ id: repo.id, name, outcome: "error", message: "сначала сохраните репозиторий" });
+      if (live.includes(phase)) return results.push({ id: repo.id, name, outcome: "skipped", message: "уже работает" });
+      try {
+        await window.processor.ciStart(repo.id);
+        results.push({ id: repo.id, name, outcome: "started" });
+      } catch (error) {
+        results.push({ id: repo.id, name, outcome: "error", message: error.message });
+      }
+      return;
+    }
+    if (!live.includes(phase) && !ids) return;
+    try {
+      await window.processor.ciStop(repo.id);
+      results.push({ id: repo.id, name, outcome: "stopped" });
+    } catch (error) {
+      const blocked = phase === "busy" || /выполняется|отложена/.test(error.message);
+      results.push({ id: repo.id, name, outcome: blocked ? "blocked" : "error", message: error.message });
+    }
+  }));
+  ciRetryKind = kind;
+  ciRetryIds = results.filter(item => item.outcome === "error" || item.outcome === "blocked").map(item => item.id);
+  ciBulkLine = ciFormatBulk(kind, results);
+  ciBusy = false;
+  ciLockControls(false);
+  await ciSync().catch(() => {});
+  ciDrawDashboard();
 }
 function ciCollect() {
   return ciRepos.map(repo => ciEntryInput(ciRootFor(repo.id)));
@@ -960,16 +1032,9 @@ ciList.addEventListener("click", event => {
     renderCiList();
   }
 });
-$("dashCiStop").onclick = () => {
-  if (ciBusy) return;
-  ciBusy = true;
-  $("dashCiStop").disabled = true;
-  $("dashCiLine").textContent = "Останавливаем сборки…";
-  Promise.all(ciRepos.map(repo => window.processor.ciStop(repo.id)))
-    .then(() => { $("dashCiLine").textContent = "Сборки остановлены."; })
-    .catch(error => { $("dashCiLine").textContent = error.message; })
-    .finally(() => { ciBusy = false; });
-};
+$("dashCiStart").onclick = () => void ciBulk("start");
+$("dashCiStop").onclick = () => void ciBulk("stop");
+$("dashCiRetry").onclick = () => void ciBulk(ciRetryKind, ciRetryIds);
 window.processor.onCiStatus(payload => {
   const repo = ciRepos.find(item => item.id === payload.key);
   if (!repo) return;

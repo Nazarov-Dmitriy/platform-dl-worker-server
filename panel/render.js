@@ -90,6 +90,8 @@ function table(target, headers, rows, className) {
 }
 function titleCell(title, subtitle, glyph) {
   const n = node("div", null, "cell-title");
+  n.tabIndex = 0;
+  n.title = [title, subtitle].filter(Boolean).join("\n");
   if (glyph) {
     const i = node("span");
     i.dataset.icon = glyph;
@@ -420,41 +422,51 @@ function details(target, pairs) {
   });
   $(target).replaceChildren(list);
 }
+function readableStamp(value) {
+  const formatted = date(value);
+  return formatted !== "—" ? formatted : value || "ещё не было";
+}
 function renderOps(data, diagnostics) {
   state.ops = data;
   state.opsDiagnostics = diagnostics;
+  const paused = !!data.maintenance;
   const preparationText = {
     waiting: data.running || data.offered ? "Ожидаем завершения назначений" : "Создаём резервную копию",
     error: "Ошибка резервного копирования. Проверьте журнал сервера и повторите подготовку.",
     ready: "Копия сохранена. Можно обновлять сервер. После установки возобновите выдачу.",
   }[data.updatePreparation] || "Не подготовлен";
-  const rows = [
-    ["Режим", data.maintenance ? "Выдача заданий приостановлена" : "Выдача заданий включена"],
+  details("ops", [
+    ["Режим", paused ? "Выдача заданий приостановлена" : "Выдача заданий включена"],
     ["В очереди", data.queued],
     ["Назначается", data.offered],
     ["В работе", data.running],
     ["Готовность к обновлению", preparationText],
-  ];
-  if (diagnostics) {
-    rows.push(
-      ["Журнал ошибок, событий", diagnostics.events],
-      ["Журнал ошибок, групп", diagnostics.groups],
-      ["Журнал ошибок, файл", diagnostics.dbBytes],
-      ["Потери квоты / диска / спама / fallback",
-        [diagnostics.lostQuota, diagnostics.lostDisk, diagnostics.lostSpam, diagnostics.lostFallback].join(" / ")],
-      ["Журнал, свободный бюджет", diagnostics.freeBytes],
-      ["Защищённые примеры", diagnostics.protectedExamples + " / " + diagnostics.protectedBytes + " байт"],
-      ["Предупреждение по диску", diagnostics.diskWarning ? "Да — избранное не удаляется скрытно" : "Нет"],
-      ["Последняя очистка", diagnostics.lastPruneAt || "ещё не было"],
-    );
-    if (diagnostics.lastPruneError) rows.push(["Ошибка очистки", diagnostics.lastPruneError]);
-  }
-  details("ops", rows);
+  ]);
+  $("opsIssueTitle").textContent = paused ? "Возобновление работы" : "Пауза выдачи заданий";
+  $("opsIssueHint").textContent = paused
+    ? "Снять паузу и снова передавать задания подключённым устройствам."
+    : "Новые задания останутся в очереди. Уже запущенные продолжат работу.";
+  $("opsMaintenanceOn").hidden = paused;
+  $("opsMaintenanceOn").disabled = paused;
+  $("opsMaintenanceOff").hidden = !paused;
+  $("opsMaintenanceOff").disabled = !paused;
+  $("opsPrepare").disabled = ["waiting", "ready"].includes(data.updatePreparation);
+  const diagRows = diagnostics ? [
+    ["Журнал ошибок, событий", diagnostics.events],
+    ["Журнал ошибок, групп", diagnostics.groups],
+    ["Журнал ошибок, файл", byteSize(diagnostics.dbBytes)],
+    ["Потери квоты / диска / спама / fallback",
+      [diagnostics.lostQuota, diagnostics.lostDisk, diagnostics.lostSpam, diagnostics.lostFallback].join(" / ")],
+    ["Журнал, свободный бюджет", byteSize(diagnostics.freeBytes)],
+    ["Защищённые примеры", diagnostics.protectedExamples + " / " + byteSize(diagnostics.protectedBytes)],
+    ["Предупреждение по диску", diagnostics.diskWarning ? "Да — избранное не удаляется скрытно" : "Нет"],
+    ["Последняя очистка", readableStamp(diagnostics.lastPruneAt)],
+  ] : [];
+  if (diagnostics?.lastPruneError) diagRows.push(["Ошибка очистки", diagnostics.lastPruneError]);
+  details("opsDiagnostics", diagRows);
+  $("opsDiagnosticsFold").hidden = !diagnostics;
   $("stat-queued").textContent = data.queued ?? "—";
   $("stat-running").textContent = data.running ?? "—";
-  $("opsMaintenanceOn").disabled = !!data.maintenance;
-  $("opsMaintenanceOff").disabled = !data.maintenance;
-  $("opsPrepare").disabled = ["waiting", "ready"].includes(data.updatePreparation);
 }
 
 const auditLabels = {

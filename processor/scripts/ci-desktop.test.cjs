@@ -62,6 +62,17 @@ async function main() {
     await page.waitForFunction(() => document.querySelectorAll('.ci-entry').length === 2);
     await first.locator(".ci-stop").click();
     await page.waitForFunction(() => document.querySelector('.ci-entry .ci-dot').dataset.phase === 'stopped');
+    await page.locator("#back").click();
+    await page.locator("#ciDash").waitFor();
+    await page.locator("#ciDash > summary").click();
+    await page.locator("#dashCiStart").waitFor();
+    assert.equal(await page.locator("#jobsScroll").isVisible(), false);
+    await page.locator("#dashCiStart").click();
+    await page.waitForFunction(() => document.getElementById("dashCiLine").textContent.includes("Запущено"));
+    await page.locator("#dashCiStop").click();
+    await page.waitForFunction(() => document.getElementById("dashCiLine").textContent.includes("Остановлено"));
+    await page.locator("#openSettings").click();
+    await page.locator("#ciTab").click();
     for (const width of [1160, 620]) {
       await app.evaluate(({BrowserWindow}, width) => BrowserWindow.getAllWindows()[0].setSize(width, 820), width);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false, 'Overflow at ' + width);
@@ -89,7 +100,7 @@ async function main() {
     assert.ok(box.width < 40, "Чекбокс растянулся на всю строку: " + box.width);
     await page.evaluate(() =>
       drawModels({
-        environment: { memoryBytes: 8 * 1024 ** 3, cpuCores: 8,
+        environment: { os: "windows", architecture: "x64", memoryBytes: 8 * 1024 ** 3, cpuCores: 8,
           freeDiskBytes: 200 * 1024 ** 3, workDir: "C:\work", diskReady: true },
         catalog: [
           { id: "whisper-cpp-small", revision: "r1", purpose: "RECOGNITION",

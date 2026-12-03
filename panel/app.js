@@ -71,7 +71,9 @@ function on(id, event, fn) {
     } finally {
       if (control) control.disabled = false;
       if (state.ops) {
+        $("opsMaintenanceOn").hidden = !!state.ops.maintenance;
         $("opsMaintenanceOn").disabled = !!state.ops.maintenance;
+        $("opsMaintenanceOff").hidden = !state.ops.maintenance;
         $("opsMaintenanceOff").disabled = !state.ops.maintenance;
         $("opsPrepare").disabled = ["waiting", "ready"].includes(state.ops.updatePreparation);
       }
@@ -699,11 +701,20 @@ async function opsAction(method, path, body, success) {
   renderOps(ops, diagnostics);
   message("opsOut", success || "Состояние обновлено.");
 }
+async function opsIssue(method, path, body, success) {
+  await api(path, { method, mutate: true, body: JSON.stringify(body || {}) });
+  const [ops, diagnostics] = await Promise.all([
+    api("/api/v2/admin/ops"),
+    api("/api/v2/admin/diagnostics/status").catch(() => null),
+  ]);
+  renderOps(ops, diagnostics);
+  message("opsIssueOut", success);
+}
 on("opsMaintenanceOn", "click", () =>
-  opsAction("PUT", "/api/v2/admin/ops", { maintenance: true }, "Выдача приостановлена. Новые задания остаются в очереди."),
+  opsIssue("PUT", "/api/v2/admin/ops", { maintenance: true }, "Выдача приостановлена. Новые задания остаются в очереди."),
 );
 on("opsMaintenanceOff", "click", () =>
-  opsAction("PUT", "/api/v2/admin/ops", { maintenance: false }, "Выдача возобновлена. Задания передаются устройствам."),
+  opsIssue("PUT", "/api/v2/admin/ops", { maintenance: false }, "Выдача возобновлена. Задания передаются устройствам."),
 );
 on("opsBackup", "click", () => opsAction("POST", "/api/v2/admin/backup", {}, "Резервная копия базы сохранена на сервере."));
 on("opsPrepare", "click", () =>
@@ -839,7 +850,8 @@ setInterval(() => {
 let overviewReady = false;
 let overviewRefreshing = false;
 function markOverviewUpdated() {
-  $("overviewRefresh").textContent = "Обновлено в " + new Date().toLocaleTimeString("ru-RU") + " · каждые 15 секунд";
+  $("overviewRefresh").textContent = "Обновлено в " + new Date().toLocaleTimeString("ru-RU");
+  $("overviewRefresh").classList.remove("danger");
 }
 async function refreshOverview() {
   if (!overviewReady || overviewRefreshing || document.hidden || document.querySelector('[data-panel="overview"]').hidden) return;
@@ -863,7 +875,10 @@ async function refreshOverview() {
     }
     markOverviewUpdated();
   } catch (error) {
-    if (error.status !== 401) $("overviewRefresh").textContent = "Не удалось обновить данные · повторим через 15 секунд";
+    if (error.status !== 401) {
+      $("overviewRefresh").textContent = "Не удалось обновить";
+      $("overviewRefresh").classList.add("danger");
+    }
   } finally { overviewRefreshing = false; }
 }
 setInterval(() => void refreshOverview(), 15000);
@@ -994,6 +1009,7 @@ function showPublicCertificate(value) {
   message("publicCertificateStatus", value.message + expires);
   $("enablePublicCertificate").disabled = !!value.busy || certificateRequestBusy;
   $("enablePublicCertificate").textContent = value.busy ? "Получаем сертификат…" : value.enabled ? "Проверить продление" : "Включить Let’s Encrypt";
+  $("httpsRequirements").hidden = !!value.enabled && !value.busy;
 }
 async function loadPublicCertificate() {
   if (state.role !== "OWNER") return;

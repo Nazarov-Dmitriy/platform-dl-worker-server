@@ -72,7 +72,7 @@ test("runner status handles split output, duplicate start and refuses to interru
   await runner.start(input); assert.equal(spawned, 1);
   child.stdout.write("Running job: example-test\n");
   assert.equal(runner.state.busy, true);
-  await assert.rejects(runner.stop(), /завершения/);
+  await assert.rejects(runner.stop(), /example-test.*выполняется/);
   child.stdout.write("Job example-test completed with result: Failed\n");
   assert.equal(runner.state.busy, false);
   child.stdout.write("Retrying until reconnected\n");

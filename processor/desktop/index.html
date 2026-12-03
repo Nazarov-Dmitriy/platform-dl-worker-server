@@ -36,7 +36,7 @@
         </div>
         <section class="summary" aria-live="polite">
           <h2>На этом компьютере</h2>
-          <span id="activity">Заданий в работе: 0</span>
+          <span id="activity" hidden>Заданий в работе: 0</span>
           <span id="workState">Обработчик не запущен</span>
           <span id="detail">Готов к настройке подключения</span>
         </section>
@@ -47,23 +47,34 @@
         </div>
         <section class="jobs-card" aria-label="Задания этого устройства">
           <h2>Задания на этом устройстве</h2>
-          <div class="jobs-scroll"><table class="jobs-table">
-            <thead><tr><th>Задание</th><th>Этап</th><th>Прогресс</th></tr></thead>
+          <div class="jobs-scroll" id="jobsScroll" hidden><table class="jobs-table">
+            <thead id="jobsHead"><tr><th>Задание</th><th>Этап</th><th>Прогресс</th></tr></thead>
             <tbody id="jobsBody"></tbody>
           </table></div>
           <p id="jobsEmpty" class="hint">Активных заданий пока нет.</p>
-          <p class="hint">Новые задания назначает сервер. Общая очередь доступна в панели диспетчера.</p>
+          <details class="jobs-help">
+            <summary>Справка по заданиям</summary>
+            <p>Новые задания назначает сервер. Общая очередь доступна в панели диспетчера.</p>
+          </details>
         <p class="hint" id="modelsWarn" hidden></p>
         </section>
         <details class="jobs-card ci-fold" id="ciDash">
           <summary>
-            <span>Сборка GitHub</span>
+            <span>Сборки GitHub</span>
             <span id="dashCiDot" class="ci-dot" data-phase="stopped"></span>
             <span id="dashCiSummary">Не запущены</span>
           </summary>
           <div id="dashCiRows" class="ci-dash-rows"></div>
           <p id="dashCiLine" class="hint"></p>
-          <div class="actions"><button id="dashCiStop" type="button" disabled>Остановить сборки</button></div>
+          <div class="actions">
+            <button id="dashCiStart" class="primary" type="button" disabled>Запустить все</button>
+            <button id="dashCiStop" type="button" disabled>Остановить все</button>
+            <button id="dashCiRetry" type="button" hidden>Повторить для оставшихся</button>
+          </div>
+          <details class="jobs-help">
+            <summary>Справка по сборкам</summary>
+            <p>Кнопки включают или останавливают приём заданий GitHub. Сами workflow запускаются как обычно. Настройка репозиториев и инструкция — в «Настройки → Сборки GitHub».</p>
+          </details>
         </details>
       </section>
       <section id="modelsScreen" hidden>

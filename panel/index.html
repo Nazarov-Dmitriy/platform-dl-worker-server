@@ -6,12 +6,12 @@
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>Панель управления · Worker</title>
     <script src="/panel/theme.js?v=4"></script>
-    <link rel="stylesheet" href="/panel/app.css?v=11" />
+    <link rel="stylesheet" href="/panel/app.css?v=12" />
     <script defer src="/panel/common.js?v=6"></script>
     <script defer src="/panel/model-compatibility.js?v=6"></script>
-    <script defer src="/panel/render.js?v=9"></script>
+    <script defer src="/panel/render.js?v=10"></script>
     <script defer src="/panel/errors.js?v=4"></script>
-    <script defer src="/panel/app.js?v=9"></script>
+    <script defer src="/panel/app.js?v=10"></script>
 </head>
 
 <body>
@@ -85,7 +85,13 @@
         <p id="globalError" class="notice-box global-error" role="alert" hidden></p>
         <p id="feedback" class="notice-box" role="status" hidden></p>
         <section data-panel="overview">
-          <p id="overviewRefresh" class="caption" role="status">Автообновление каждые 15 секунд</p>
+          <div class="overview-meta">
+            <p id="overviewRefresh" class="caption" role="status">Обновлено в —</p>
+            <details class="meta-help">
+              <summary>Сведения об обновлении</summary>
+              <p>Пока открыт обзор, панель сама обновляет данные каждые 15 секунд.</p>
+            </details>
+          </div>
           <div class="stats">
             <div class="stat">
               <span class="stat-icon notice" data-icon="clock"></span>
@@ -609,17 +615,14 @@
             </div>
             <div class="card-body">
               <div id="ops"></div>
+              <div class="ops-action ops-issue">
+                <h3 id="opsIssueTitle">Пауза выдачи заданий</h3>
+                <p id="opsIssueHint" class="muted">Новые задания останутся в очереди. Уже запущенные продолжат работу.</p>
+                <button type="button" class="button" id="opsMaintenanceOn">Приостановить выдачу</button>
+                <button type="button" class="button" id="opsMaintenanceOff" hidden>Возобновить выдачу</button>
+                <p id="opsIssueOut" class="notice-box" role="status" hidden></p>
+              </div>
               <div class="ops-actions">
-                <div class="ops-action">
-                  <h3>Пауза выдачи заданий</h3>
-                  <p class="muted">Новые задания останутся в очереди. Уже запущенные продолжат работу.</p>
-                  <button type="button" class="button" id="opsMaintenanceOn">Приостановить выдачу</button>
-                </div>
-                <div class="ops-action">
-                  <h3>Возобновление работы</h3>
-                  <p class="muted">Снять паузу и снова передавать задания подключённым устройствам.</p>
-                  <button type="button" class="button" id="opsMaintenanceOff">Возобновить выдачу</button>
-                </div>
                 <div class="ops-action">
                   <h3>Резервная копия</h3>
                   <p class="muted">Сохранить снимок базы диспетчера на сервере. Медиафайлы в копию не входят. Работа не
@@ -633,6 +636,10 @@
                 </div>
               </div>
               <p id="opsOut" class="notice-box" role="status" hidden></p>
+              <details class="meta-help ops-more" id="opsDiagnosticsFold">
+                <summary>Журнал ошибок, квоты и очистка</summary>
+                <div id="opsDiagnostics"></div>
+              </details>
             </div>
           </div>
         </section>
@@ -641,14 +648,15 @@
             <div class="card-heading">
               <h2>Публичный сертификат HTTPS</h2>
             </div>
-            <div class="card-body">
-              <p class="caption">Let’s Encrypt для IP-адреса. Домен не нужен. TCP 80 должен быть доступен извне; Worker
-                остаётся на своём порту.</p>
-              <p class="caption">Сначала обновите Windows-приложение: прежняя сборка доверяет только локальному
-                сертификату.</p>
+            <div class="card-body https-stack">
               <p id="publicCertificateStatus" class="notice-box" role="status">Проверяем сертификат…</p>
               <div class="form-actions"><button id="enablePublicCertificate" type="button"
                   class="button primary">Включить Let’s Encrypt</button></div>
+              <details id="httpsRequirements" class="meta-help">
+                <summary>Требования для включения</summary>
+                <p>Let’s Encrypt для IP-адреса, домен не нужен. TCP 80 должен быть доступен извне; Worker остаётся на своём порту.</p>
+                <p>Сначала обновите Windows-приложение: прежняя сборка доверяет только локальному сертификату.</p>
+              </details>
             </div>
           </div>
           <div class="card">

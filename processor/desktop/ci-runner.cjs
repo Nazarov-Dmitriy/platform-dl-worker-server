@@ -317,7 +317,12 @@ class CiRunner extends EventEmitter {
   }
   async stop() {
     return this.exclusive(async () => {
-      if (this.state.busy) throw Error("Дождитесь завершения текущей сборки перед остановкой или выходом из Worker.");
+      if (this.state.busy) {
+        const job = this.state.job || this.state.step;
+        throw Error(job
+          ? "Сборка «" + job + "» ещё выполняется. Остановка отложена."
+          : "Текущая сборка ещё выполняется. Остановка отложена.");
+      }
       if (!this.child && this.state.phase !== "idle" && this.state.phase !== "connecting") return { ...this.state };
       if (!this.activeSettings) return { ...this.state };
       const child = this.child;
