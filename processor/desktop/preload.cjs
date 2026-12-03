@@ -24,6 +24,7 @@ contextBridge.exposeInMainWorld("processor", {
   certificate: () => invoke("processor:certificate"),
   save: (settings) => invoke("processor:save", settings),
   processing: (settings) => invoke("processor:processing", settings),
+  cancelConfig: () => invoke("processor:cancel-config"),
   readiness: (capability) => invoke("processor:readiness", capability),
   install: (capability) => invoke("processor:install", capability),
   start: () => invoke("processor:start"),

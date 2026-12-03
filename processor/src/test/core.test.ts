@@ -782,6 +782,23 @@ test("confirmed device settings survive restart without overriding the local wor
     paused: false, maxParallel: 1, cpuThresholdPercent: 70, memoryThresholdPercent: 70, diskThresholdPercent: 70,
   }} as any);
   assert.equal(agent.config.maxParallel, 5, "remote settings must preserve the local concurrency preference");
+  agent.session = true;
+  agent.draining = true;
+  const jobId = randomUUID();
+  await agent.receive({
+    protocolVersion: "2.0", messageId: randomUUID(), type: "job.offer", direction: "DOWN",
+    body: {
+      jobId,
+      fence: { assignmentId: randomUUID(), generation: 1, dispatcherEpoch: randomUUID() },
+      job: { id: jobId, type: "media.transcode", params: {}, maxOutputBytes: 0 },
+    },
+  });
+  const decline = agent.journal.state.outbox.at(-1);
+  assert.equal(decline?.type, "job.decline", "a late offer must be returned to the scheduler");
+  assert.equal(decline?.body.error.permanent, false);
+  assert.equal(agent.journal.state.attempts.length, 0);
+  assert.equal(agent.usage().availableSlots, 0);
+  assert.equal(agent.config.paused, false, "temporary drain must not overwrite the pause preference");
   await agent.close();
 });
 

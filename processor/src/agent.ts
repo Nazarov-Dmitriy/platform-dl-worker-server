@@ -87,6 +87,9 @@ export class Agent {
   socket?: WebSocket;
   session = false;
   closing = false;
+  draining = false;
+  localPaused = false;
+  pendingCommands = 0;
   heartbeat = 15;
   safety = 5;
   backoff = 1000;
@@ -224,6 +227,10 @@ export class Agent {
   }
   usage() {
     const usage = this.resources.sample();
+    if (this.draining || this.localPaused) {
+      usage.availableSlots = 0;
+      usage.paused = true;
+    }
     const held = [...this.running.values()].reduce(
       (total, r) => total + r.diskBytes,
       0,
@@ -354,13 +361,15 @@ export class Agent {
       return;
     }
     if (f.type === "device.command") {
+      this.pendingCommands++;
       this.commandChain = this.commandChain
         .then(() => this.runCommand(b))
         .catch((e) =>
           this.log(
             "COMMAND_FAILED_" + (e instanceof Error ? e.message : "ERR"),
           ),
-        );
+        )
+        .finally(() => { this.pendingCommands--; });
       return;
     }
     if (f.type === "job.offer") {
@@ -480,7 +489,8 @@ export class Agent {
       const out = this.journal.state.outbox.find(
         (out) => out.messageId === b.replyTo,
       );
-      if (out && ["STALE_ASSIGNMENT", "LEASE_EXPIRED"].includes(b.error.code)) {
+      if (out && (["STALE_ASSIGNMENT", "LEASE_EXPIRED"].includes(b.error.code) ||
+          out.type === "device.command.result" && ["NOT_FOUND", "INVALID_TRANSITION"].includes(b.error.code))) {
         this.journal.state.outbox = this.journal.state.outbox.filter(
           (item) => item !== out,
         );
@@ -643,6 +653,7 @@ export class Agent {
       );
     };
     try {
+      if (this.draining && cmd.type.startsWith("MODEL_")) throw new Error("RESOURCES_UNAVAILABLE");
       report("RUNNING", 0);
       if (["MODEL_INSTALL", "MODEL_ACTIVATE"].includes(cmd.type)) {
         const entry = lookupCatalog(
@@ -700,7 +711,7 @@ export class Agent {
       report("FAILED", null, {
         code,
         message: "Device command failed: " + code,
-        permanent: code !== "INSUFFICIENT_DISK",
+        permanent: !["INSUFFICIENT_DISK", "RESOURCES_UNAVAILABLE"].includes(code),
       });
     }
   }

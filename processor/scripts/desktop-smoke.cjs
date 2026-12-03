@@ -51,6 +51,7 @@ async function main() {
       env,
     });
     const page = await application.firstWindow();
+    page.setDefaultTimeout(20000);
     await page.waitForFunction(() => !!window.processor);
     assert.equal(
       path.resolve(
@@ -88,9 +89,12 @@ async function main() {
       },
       { work, ca: path.resolve(fixture.caPath) },
     );
+    await page.locator("#openSettings").click();
+    await page.locator("#processingTab").click();
+    await page.locator("#chooseDirectory").click();
+    await page.locator("#connectionTab").click();
     await page.locator("[name=server]").fill("http://invalid.example");
     await page.locator("[name=deviceId]").fill(fixture.deviceId);
-    await page.locator("#chooseDirectory").click();
     await page.locator("#chooseCertificate").click();
     await page.locator("[name=token]").fill(fixture.token);
     await page.locator("#connect").click();
@@ -124,6 +128,7 @@ async function main() {
           filePaths: [ca],
         });
       }, path.resolve(fixture.caPath));
+      await page.locator("#openSettings").click();
       await page.locator("#chooseCertificate").click();
     }
     await page.locator("#connect").click();
@@ -161,6 +166,34 @@ async function main() {
     await page.waitForFunction(
       () => document.getElementById("connection").textContent === "На паузе",
     );
+    if (!process.env.DESKTOP_EXECUTABLE || process.env.DESKTOP_CHECK_SETTINGS === "1") {
+      const nextWork = path.join(temporary, "next-work");
+      fs.mkdirSync(nextWork);
+      const applied = await page.evaluate(() => window.processor.processing({ maxParallel: 2 }));
+      assert.equal(applied.maxParallel, 2);
+      assert.equal((await page.evaluate(() => window.processor.state())).status.processing.maxParallel, 2);
+      const queued = await page.evaluate((workDir) =>
+        window.processor.processing({ maxParallel: 2, workDir }), nextWork);
+      assert.equal(queued.pending, true);
+      await page.locator("#configChangeStatus").filter({ hasText: "Настройки применены." }).waitFor();
+      const { settings, status } = await page.evaluate(() => window.processor.state());
+      assert.equal(settings.workDir, nextWork);
+      assert.equal(status.connected, true);
+      assert.equal(status.paused, true);
+      assert.equal(fs.existsSync(path.join(profile, "pending-config.json")), false);
+      const credentialPath = path.join(profile, "credential.bin");
+      const credentialBefore = fs.readFileSync(credentialPath);
+      const invalid = await page.evaluate(({ server, deviceId, workDir }) =>
+        window.processor.save({ server, deviceId, workDir, token: "invalid-smoke-device-token" }), settings);
+      assert.equal(invalid.pending, true);
+      await page.locator("#configChangeStatus").filter({ hasText: "Восстановлены прежние настройки" })
+        .waitFor({ timeout: 35000 });
+      const restored = await page.evaluate(() => window.processor.state());
+      assert.equal(restored.settings.workDir, nextWork);
+      assert.equal(restored.status.connected, true);
+      assert.equal(restored.status.paused, true);
+      assert.deepEqual(fs.readFileSync(credentialPath), credentialBefore);
+    }
     await page.locator("#pause").click();
     await page.locator("#stop").click();
     await page.waitForFunction(
@@ -268,13 +301,13 @@ async function main() {
       fixture.deviceId,
     );
     assert.equal(await reopened.locator("[name=token]").inputValue(), "");
-    if (!checkStartup) await reopened.locator("#connect").click();
+    if (!checkStartup) await reopened.locator("#start").click();
     await reopened.waitForFunction(
       () => document.getElementById("connection").textContent === "Подключён",
     );
     await quit(reopened);
     console.log(
-      "PASS: native app, verified WSS, encrypted token, close to background, pause/resume, stop, saved reconnect; optional Windows startup registration and automatic hidden launch.",
+      "PASS: native app, verified WSS, encrypted token, close to background, pause/resume, stop, saved reconnect; live settings and deferred work directory for source builds.",
     );
   } finally {
     if (application) await application.close().catch(() => {});
@@ -309,6 +342,6 @@ async function main() {
   }
 }
 main().catch((error) => {
-  console.error(error.message);
+  console.error(error.stack || error.message);
   process.exit(1);
 });

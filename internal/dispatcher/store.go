@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gofrs/flock"
@@ -51,13 +52,14 @@ func (c Config) validate() error {
 }
 
 type Store struct {
-	db        *sql.DB
-	lock      *flock.Flock
-	config    Config
-	validator *Validator
-	now       func() time.Time
-	epoch     string
-	path      string
+	updatePreparation sync.Mutex
+	db                *sql.DB
+	lock              *flock.Flock
+	config            Config
+	validator         *Validator
+	now               func() time.Time
+	epoch             string
+	path              string
 }
 
 func Open(path string, config Config) (*Store, error) {

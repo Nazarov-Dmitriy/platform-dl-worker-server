@@ -42,6 +42,7 @@ export type State = {
   catalog: ModelEntry[];
   appliedSettings?: Record<string, unknown>;
   autostart?: boolean;
+  desktopPaused?: boolean;
 };
 export class Journal {
   state: State = {

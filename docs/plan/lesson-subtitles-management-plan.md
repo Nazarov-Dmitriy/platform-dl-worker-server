@@ -2,9 +2,9 @@
 
 Дата: 2026-11-15. Статус: Worker этапы 1–3 реализованы; Backend и Frontend сайта ещё не включены.
 
-Сценарий продукта: [поведение](../../../LRIGHT/front/docs/plan/lesson-subtitles-management-plan.md#поведение-первого-выпуска).
-Backend: [план](../../../LRIGHT/serverBreasts/docs/plan/lesson-subtitles-management-plan.md).
-Frontend: [план](../../../LRIGHT/front/docs/plan/lesson-subtitles-management-plan.md).
+Сценарий продукта: [поведение](../../../LRIGHT/front/docs/archive/Plans/lesson-subtitles-management-plan.md#поведение-первого-выпуска).
+Backend: [план](../../../LRIGHT/serverBreasts/docs/plan/archive/lesson-subtitles-management-plan.md).
+Frontend: [план](../../../LRIGHT/front/docs/archive/Plans/lesson-subtitles-management-plan.md).
 Приёмка: [чеклист](../testing/lesson-subtitles-management.md).
 
 ## Исходное состояние

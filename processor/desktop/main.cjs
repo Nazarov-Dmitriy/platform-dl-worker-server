@@ -10,6 +10,7 @@ const {
   safeStorage,
 } = require("electron");
 const { fork, execFileSync, execFile } = require("node:child_process");
+const { randomUUID } = require("node:crypto");
 const {
   mkdirSync,
   readFileSync,
@@ -114,11 +115,129 @@ let window,
 const html = join(__dirname, "index.html");
 const pageURL = pathToFileURL(html).href;
 let directory;
+const pendingConfig = "pending-config.json";
+const configFiles = new Set(["config.json", "settings.json", "credential.bin", "device-ca.crt", "state/journal.json"]);
+let configChange;
+let processingAck;
+let drainStopRequested = false;
 function atomic(name, value) {
   const file = join(directory, name),
     temp = file + ".tmp";
   writeFileSync(temp, value, { mode: 0o600 });
   renameSync(temp, file);
+}
+function clearConfigChange() {
+  rmSync(join(directory, pendingConfig), { force: true });
+  configChange = undefined;
+}
+function restoreConfigFiles(change) {
+  for (const [name, content] of Object.entries(change.previous)) {
+    if (!configFiles.has(name)) throw Error("Неверный файл восстановления настроек.");
+    if (content === null) rmSync(join(directory, name), { force: true });
+    else atomic(name, Buffer.from(content, "base64"));
+  }
+}
+function readConfigFiles(files) {
+  return Object.fromEntries(Object.keys(files).map((name) => {
+    const path = join(directory, name);
+    return [name, existsSync(path) ? readFileSync(path).toString("base64") : null];
+  }));
+}
+function writeConfigFiles(files) {
+  for (const [name, content] of Object.entries(files)) {
+    if (!configFiles.has(name)) throw Error("Неверный файл настроек.");
+    atomic(name, Buffer.from(content, "base64"));
+  }
+}
+function encodeConfigFiles(files) {
+  return Object.fromEntries(Object.entries(files).map(([name, value]) =>
+    [name, Buffer.from(value).toString("base64")]));
+}
+function ensureConfigAvailable() {
+  if (configChange || processingAck) throw Error("Дождитесь применения предыдущих настроек.");
+}
+function updateWorkJournal(workDir, resetDeviceSettings) {
+  const path = join(directory, "state", "journal.json");
+  if ((!resetDeviceSettings && workDir === saved.workDir) || !existsSync(path)) return {};
+  const journal = JSON.parse(readFileSync(path, "utf8"));
+  if (journal.attempts?.length || journal.outbox?.length)
+    throw Error("Сначала завершите задания и отправку результатов.");
+  if (workDir !== saved.workDir) {
+    remapWorkDirModels(journal, saved.workDir, workDir);
+    delete journal.workVolume;
+  }
+  if (resetDeviceSettings) {
+    delete journal.appliedSettings;
+    journal.catalog = [];
+  }
+  return { "state/journal.json": JSON.stringify(journal) };
+}
+function queueConfigChange(files, workDir, resetDeviceSettings = false) {
+  if (!child?.connected) throw Error("Обработчик ещё подключается. Повторите после подключения.");
+  const change = { id: randomUUID(), phase: "waiting", files: encodeConfigFiles(files), workDir, resetDeviceSettings };
+  atomic(pendingConfig, JSON.stringify(change));
+  configChange = change;
+  emit({ configChange: { phase: "waiting" }, drainReady: false });
+  child.send({ type: "drain", enabled: true, id: change.id });
+  return { ...publicSettings(), pending: true };
+}
+function waitForChild(current, ready) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => finish(Error("Проверьте адрес, сертификат, токен и рабочую папку.")), 20000);
+    function finish(error) {
+      clearTimeout(timer);
+      current.off("message", status);
+      current.off("exit", exited);
+      if (error) reject(error);
+      else resolve();
+    }
+    function status(message) {
+      if (ready(message)) finish();
+      else if (message?.type === "status" && message.status.phase === "error")
+        finish(Error(message.status.message));
+    }
+    function exited() { finish(Error("Обработчик завершился до применения настроек.")); }
+    current.on("message", status);
+    current.once("exit", exited);
+  });
+}
+async function applyConfigChange(change) {
+  try {
+    if (!statSync(change.workDir).isDirectory()) throw Error("Рабочая папка недоступна.");
+    const files = {
+      ...change.files,
+      ...encodeConfigFiles(updateWorkJournal(change.workDir, change.resetDeviceSettings)),
+    };
+    change.previous = readConfigFiles(files);
+    atomic(pendingConfig, JSON.stringify(change));
+    writeConfigFiles(files);
+    saved = JSON.parse(readFileSync(join(directory, "settings.json"), "utf8"));
+    await start();
+    await waitForChild(child, (message) => message?.type === "status" &&
+      message.status.connected && message.status.diskReady);
+    clearConfigChange();
+    child.send({ type: "drain", enabled: false });
+    emit({ configChange: { phase: "applied", settings: publicSettings() } });
+  } catch (error) {
+    try {
+      if (change.previous) {
+        await stop();
+        if (child) throw Error("Обработчик не остановился.");
+        restoreConfigFiles(change);
+        saved = JSON.parse(readFileSync(join(directory, "settings.json"), "utf8"));
+      }
+      if (!child) {
+        await start();
+        await waitForChild(child, (message) => message?.type === "status" &&
+          message.status.connected && message.status.diskReady);
+      }
+      clearConfigChange();
+      child.send({ type: "drain", enabled: false });
+      emit({ configChange: { phase: "error", message: "Настройки не применены. Восстановлены прежние настройки. " + error.message } });
+    } catch (restoreError) {
+      emit({ configChange: { phase: "blocked", message: "Приём новых заданий приостановлен. " + restoreError.message + " Перезапустите Worker, чтобы повторить восстановление." } });
+    }
+  }
 }
 function emit(values) {
   snapshot = { ...snapshot, ...values };
@@ -470,7 +589,23 @@ async function start() {
   child = processChild;
   emit({ phase: "connecting", message: "Подключаемся к серверу…" });
   processChild.on("message", (message) => {
-    if (message && message.type === "status") emit(message.status);
+    if (message && message.type === "status") {
+      emit(message.status);
+      if (configChange?.phase === "waiting" && message.status.drainReady &&
+          configChange.id === message.status.drainId && !drainStopRequested) {
+        drainStopRequested = true;
+        emit({ configChange: { phase: "waiting", committing: true } });
+        processChild.send({ type: "drain-stop", id: configChange.id });
+      }
+    } else if (message?.type === "drain-stopping" && configChange?.id === message.id) {
+      configChange.phase = "applying";
+      emit({ configChange: { phase: "applying" } });
+      const change = configChange;
+      processChild.once("exit", () => void applyConfigChange(change));
+    } else if (message?.type === "drain-retry" && configChange?.id === message.id) {
+      drainStopRequested = false;
+      emit({ configChange: { phase: "waiting" } });
+    }
     else if (
       message?.type === "autostart-request" &&
       typeof message.enabled === "boolean" &&
@@ -497,6 +632,9 @@ async function start() {
   );
   processChild.on("exit", () => {
     if (child === processChild) child = undefined;
+    drainStopRequested = false;
+    if (configChange?.phase === "waiting")
+      emit({ configChange: { phase: "waiting", message: "Подключите Worker, чтобы продолжить ожидающее изменение." } });
     const failed = snapshot.phase === "error";
     emit({
       phase: failed ? "error" : "stopped",
@@ -510,6 +648,8 @@ async function start() {
     type: "start",
     config: join(directory, "config.json"),
     token,
+    draining: !!configChange,
+    drainId: configChange?.id,
     autostartEnabled: autostartState().enabled,
   });
   return snapshot;
@@ -539,6 +679,16 @@ function handle(channel, callback) {
 }
 async function quit() {
   if (quitting) return;
+  if (configChange?.phase === "applying" && snapshot.configChange?.phase !== "blocked") {
+    emit({ message: "Дождитесь завершения применения настроек." });
+    show();
+    return;
+  }
+  if (configChange?.phase === "waiting" && child) {
+    emit({ message: "Перед выходом отмените ожидающее изменение или дождитесь его применения." });
+    show();
+    return;
+  }
   for (const runner of ciRunners.values()) {
     try { await runner.stop(); }
     catch (error) { emit({ message: error.message }); show(); return; }
@@ -559,6 +709,24 @@ else {
   app.whenReady().then(() => {
     directory = app.getPath("userData");
     mkdirSync(directory, { recursive: true, mode: 0o700 });
+    if (existsSync(join(directory, pendingConfig))) {
+      try {
+        configChange = JSON.parse(readFileSync(join(directory, pendingConfig), "utf8"));
+        if (configChange.phase === "applying") {
+          restoreConfigFiles(configChange);
+          clearConfigChange();
+          snapshot.configChange = { phase: "error", message: "После перезапуска восстановлены прежние настройки." };
+        } else {
+          snapshot.configChange = { phase: "waiting" };
+        }
+      } catch {
+        configChange = { phase: "blocked" };
+        snapshot.configChange = {
+          phase: "blocked",
+          message: "Не удалось восстановить настройки. Проверьте доступ к файлам профиля Worker и перезапустите приложение.",
+        };
+      }
+    }
     if (existsSync(join(directory, "settings.json"))) {
       try {
         saved = JSON.parse(
@@ -569,7 +737,7 @@ else {
     try { launch = validateLaunch(saved.launch || {}); } catch { launch = { ...launchDefaults }; }
     // Migrate previous releases once so the visible preferences match the runtime config.
     const processingConfig = join(directory, "config.json");
-    if (existsSync(processingConfig)) {
+    if (configChange?.phase !== "blocked" && existsSync(processingConfig)) {
       try {
         const config = JSON.parse(readFileSync(processingConfig, "utf8"));
         const preferences = validateProcessing({ ...config, ...saved });
@@ -633,13 +801,15 @@ else {
         {
           label: "Пауза",
           click: () => {
-            if (child?.connected) child.send({ type: "pause", paused: true });
+            if (child?.connected && configChange?.phase !== "applying")
+              child.send({ type: "pause", paused: true });
           },
         },
         {
           label: "Продолжить",
           click: () => {
-            if (child?.connected) child.send({ type: "pause", paused: false });
+            if (child?.connected && configChange?.phase !== "applying")
+              child.send({ type: "pause", paused: false });
           },
         },
         { type: "separator" },
@@ -686,6 +856,7 @@ else {
     });
     handle("processor:ci-stop", id => ciRunnerFor(id).stop());
     handle("processor:launch", (input) => {
+      ensureConfigAvailable();
       launch = validateLaunch({ ...launch, ...input });
       saved = { ...saved, launch };
       atomic("settings.json", JSON.stringify(saved, null, 2));
@@ -695,6 +866,7 @@ else {
     handle("processor:autostart", setDesktopAutostart);
     handle("processor:readiness", (capability) => checkReadiness(capability));
     handle("processor:install", async (capability) => {
+      ensureConfigAvailable();
       if (child) throw Error("Остановите обработчик перед установкой зависимостей.");
       if (capability === "video") return installVideo();
       if (capability === "speech") return installSpeech();
@@ -721,12 +893,13 @@ else {
       return result.canceled ? null : result.filePaths[0];
     });
     handle("processor:save", async (input) => {
-      if (child)
-        throw Error("Остановите обработчик перед изменением подключения.");
+      ensureConfigAvailable();
       const previousCa = join(directory, "device-ca.crt");
+      const sameServer = saved.server &&
+        [saved.server, saved.server + "/"].includes(String(input?.server).trim());
       const settings = validateSettings({
         ...input,
-        caPath: input.caPath || (existsSync(previousCa) ? previousCa : ""),
+        caPath: input?.caPath || (sameServer && saved.fingerprint && existsSync(previousCa) ? previousCa : ""),
       });
       if (!safeStorage.isEncryptionAvailable())
         throw Error("Защищённое хранилище ОС недоступно.");
@@ -739,10 +912,7 @@ else {
           saved.server !== settings.server)
       )
         throw Error("При смене сервера или устройства нужен его токен.");
-      if (settings.token)
-        atomic("credential.bin", safeStorage.encryptString(settings.token));
-      if (settings.ca) atomic("device-ca.crt", settings.ca);
-      saved = {
+      const next = {
         ...saved,
         server: settings.server,
         deviceId: settings.deviceId,
@@ -752,52 +922,45 @@ else {
         launch,
         modelTasks: validateModelTasks({ modelTasks: input.modelTasks ?? saved.modelTasks }),
       };
-      atomic(
-        "config.json",
-        JSON.stringify(
-          {
-            url:
-              settings.server.replace("https:", "wss:") +
-              "/api/v2/device/connect",
-            deviceId: settings.deviceId,
-            tlsCaFile: settings.ca ? previousCa : undefined,
-            stateDir: join(directory, "state"),
-            workDir: settings.workDir,
-            ...validateProcessing({ ...saved, ...input }),
-            ...(saved.whisperCpp ? { whisperCpp: saved.whisperCpp } : {}),
-            ...(saved.generationEngine ? { stableDiffusion: saved.generationEngine.executable } : {}),
-            paused: false,
-            localSettings: true,
-          },
-          null,
-          2,
-        ),
-      );
-      atomic("settings.json", JSON.stringify(saved, null, 2));
+      const files = {
+        "config.json": JSON.stringify({
+          url: settings.server.replace("https:", "wss:") + "/api/v2/device/connect",
+          deviceId: settings.deviceId,
+          tlsCaFile: settings.ca ? previousCa : undefined,
+          stateDir: join(directory, "state"),
+          workDir: settings.workDir,
+          ...validateProcessing({ ...saved, ...input }),
+          ...(next.whisperCpp ? { whisperCpp: next.whisperCpp } : {}),
+          ...(next.generationEngine ? { stableDiffusion: next.generationEngine.executable } : {}),
+          paused: false,
+          localSettings: true,
+        }, null, 2),
+        "settings.json": JSON.stringify(next, null, 2),
+      };
+      if (settings.token) files["credential.bin"] = safeStorage.encryptString(settings.token);
+      if (settings.ca) files["device-ca.crt"] = settings.ca;
+      const reset = !!saved.deviceId && (saved.deviceId !== next.deviceId || saved.server !== next.server);
+      if (child) return queueConfigChange(files, next.workDir, reset);
+      if (saved.workDir) Object.assign(files, updateWorkJournal(next.workDir, reset));
+      writeConfigFiles(encodeConfigFiles(files));
+      saved = next;
       emit({ autostart: autostartState() });
       return publicSettings();
     });
     handle("processor:processing", async (input) => {
+      ensureConfigAvailable();
       const next = validateProcessing(input);
       let workDir = saved.workDir;
       if (input.workDir && input.workDir !== saved.workDir && saved.server && saved.deviceId) {
-        if (child) throw Error("Остановите обработчик перед сменой рабочей папки.");
-        workDir = validateSettings({ ...saved, ...input }).workDir;
-        const journalPath = join(directory, "state", "journal.json");
-        if (existsSync(journalPath)) {
-          const journal = JSON.parse(readFileSync(journalPath, "utf8"));
-          if (journal.attempts?.length) throw Error("Сначала завершите незавершённые задания перед сменой папки.");
-          remapWorkDirModels(journal, saved.workDir, workDir);
-          delete journal.workVolume;
-          writeFileSync(journalPath, JSON.stringify(journal), { mode: 0o600 });
-        }
+        workDir = validateSettings({ ...saved, workDir: input.workDir }).workDir;
       }
+      const files = {};
       const configPath = join(directory, "config.json");
       if (existsSync(configPath)) {
         const config = JSON.parse(readFileSync(configPath, "utf8"));
-        atomic("config.json", JSON.stringify({ ...config, ...next, workDir, localSettings: true }, null, 2));
+        files["config.json"] = JSON.stringify({ ...config, ...next, workDir, localSettings: true }, null, 2);
       }
-      saved = {
+      const updated = {
         ...saved,
         ...next,
         workDir,
@@ -805,16 +968,49 @@ else {
           modelTasks: input.modelTasks ?? saved.modelTasks,
         }),
       };
-      atomic("settings.json", JSON.stringify(saved, null, 2));
-      if (child?.connected) child.send({ type: "processing", settings: next });
-      return publicSettings();
+      files["settings.json"] = JSON.stringify(updated, null, 2);
+      if (child && workDir !== saved.workDir) return queueConfigChange(files, workDir);
+      Object.assign(files, updateWorkJournal(workDir, false));
+      if (child && !child.connected) throw Error("Обработчик не готов принять настройки.");
+      const previous = readConfigFiles(files);
+      let applied = false;
+      try {
+        writeConfigFiles(encodeConfigFiles(files));
+        if (child) {
+          const requestId = randomUUID();
+          processingAck = requestId;
+          const confirmation = waitForChild(child, (message) => message?.type === "processing-applied" && message.requestId === requestId);
+          child.send({ type: "processing", settings: next, requestId });
+          await confirmation;
+          applied = true;
+        }
+      } catch (error) {
+        restoreConfigFiles({ previous });
+        if (child?.connected) child.send({ type: "processing", settings: validateProcessing(saved) });
+        throw error;
+      } finally {
+        processingAck = undefined;
+      }
+      saved = updated;
+      return { ...publicSettings(), applied };
     });
-    handle("processor:start", start);
+    handle("processor:start", () => {
+      if (configChange && configChange.phase !== "waiting") ensureConfigAvailable();
+      return start();
+    });
     handle("processor:stop", async () => {
+      ensureConfigAvailable();
       await stop();
       return snapshot;
     });
+    handle("processor:cancel-config", () => {
+      if (configChange?.phase !== "waiting" || drainStopRequested) throw Error("Настройки уже применяются.");
+      clearConfigChange();
+      if (child?.connected) child.send({ type: "drain", enabled: false });
+      emit({ configChange: { phase: "cancelled" }, drainReady: false });
+    });
     handle("processor:model", (request) => {
+      ensureConfigAvailable();
       if (!child?.connected) throw Error("Обработчик не запущен.");
       if (!["install", "activate", "delete"].includes(request?.action))
         throw Error("Неизвестное действие с моделью.");
@@ -824,6 +1020,7 @@ else {
       return snapshot;
     });
     handle("processor:pause", (paused) => {
+      if (configChange?.phase === "applying" || drainStopRequested) throw Error("Дождитесь применения настроек.");
       if (typeof paused !== "boolean" || !child?.connected)
         throw Error("Обработчик не запущен.");
       child.send({ type: "pause", paused });
@@ -840,7 +1037,9 @@ else {
     window.loadFile(html).then(async () => {
       if (process.argv.includes("--smoke")) return;
       if (launch.ciAutoStart) void startCiRepos();
-      if (!backgroundLaunch && !(launch.autoConnect && autostartState().configured)) return;
+      if (configChange?.phase === "blocked") return;
+      if (configChange?.phase !== "waiting" && snapshot.configChange?.phase !== "error" &&
+          !backgroundLaunch && !(launch.autoConnect && autostartState().configured)) return;
       try {
         await start();
       } catch (error) {

@@ -185,6 +185,8 @@ test(
       (r) => r.attempt.jobId === first,
     )!;
     const pid = original.executor!.child.pid;
+    owner.draining = true;
+    owner.nextHeartbeat = 0;
     const oldSocket = owner.socket;
     owner.socket!.terminate();
     await until(
@@ -227,6 +229,9 @@ test(
     const active = agents
       .flatMap((a) => [...a.running.values()])
       .find((r) => r.attempt.jobId === third)!;
+    assert.equal(other.running.get(active.attempt.fence.assignmentId), active,
+      "A second device must continue receiving work while the first device drains");
+    assert.equal(owner.running.size, 0);
     const executor = active.executor!;
     server.kill();
     await until(() => agents.every((a) => !a.session));

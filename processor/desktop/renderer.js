@@ -12,6 +12,7 @@ let configured = false;
 let savedReadiness = {};
 let whisperBuild = undefined;
 let cachedModelsView;
+let appliedWorkDir;
 // Three screens now, so the switch names one instead of toggling a flag.
 function screen(name) {
   const which = name === true ? "settings" : name === false ? "dashboard" : name;
@@ -41,6 +42,7 @@ function processingInput() {
     modelTasks: chosenTasks() };
 }
 function fillProcessing(settings) {
+  appliedWorkDir = settings.workDir;
   for (const name of ["workDir", "maxParallel", "cpuThreads", "videoMode", "audioMode", "generationMode"])
     if (settings[name] != null) processingForm.elements[name].value = settings[name];
   if (Array.isArray(settings.modelTasks)) {
@@ -148,8 +150,14 @@ processingForm.onsubmit = event => {
   event.preventDefault();
   void action(async () => {
     const settings = await window.processor.processing(processingInput());
+    if (settings.pending) {
+      $("processingNotice").hidden = true;
+      return;
+    }
     fillProcessing(settings);
-    $("processingNotice").textContent = "Сохранено. Параллельность обновлена; режимы и потоки применятся к новым заданиям.";
+    $("processingNotice").textContent = settings.applied
+      ? "Настройки применены. Режимы и потоки действуют для новых заданий."
+      : "Настройки сохранены и вступят в силу при запуске обработчика.";
     $("processingNotice").hidden = false;
   });
 };
@@ -160,7 +168,7 @@ $("modelsBack").onclick = () => screen("dashboard");
 function persistModelTasks() {
   drawModels(current.models);
   void window.processor
-    .processing(processingInput())
+    .processing({ ...processingInput(), workDir: appliedWorkDir })
     .catch((error) => notice(error.message));
 }
 $("taskSpeech").onchange = persistModelTasks;
@@ -280,11 +288,39 @@ function drawJobs(jobs = []) {
   $("jobsEmpty").hidden = rows.length > 0;
 }
 function draw(status) {
+  const previous = current.configChange;
   current = status;
   drawJobs(status.jobs);
   drawAutostart(status.autostart);
   drawLaunch(status.launch);
   const active = !["stopped", "error"].includes(status.phase);
+  const change = status.configChange;
+  const waiting = change?.phase === "waiting";
+  const applying = change?.phase === "applying";
+  const blocked = change?.phase === "blocked";
+  const locked = busy || waiting || applying || blocked;
+  const changeText = change?.message || ({
+    waiting: status.running > 0
+      ? "Ждём завершения заданий: " + status.running
+      : "Ждём завершения операций и подтверждения от сервера.",
+    applying: "Применяем настройки и проверяем подключение…",
+    applied: "Настройки применены.",
+    cancelled: "Изменение отменено.",
+  })[change?.phase] || "";
+  $("configChange").hidden = !changeText;
+  if ($("configChangeStatus").textContent !== changeText)
+    $("configChangeStatus").textContent = changeText;
+  $("cancelConfig").hidden = !waiting;
+  $("cancelConfig").disabled = busy || change?.committing === true;
+  if (change?.settings && previous?.phase !== "applied") {
+    fillProcessing(change.settings);
+    for (const name of ["server", "deviceId"])
+      form.elements[name].value = change.settings[name];
+    $("fingerprint").textContent = "Отпечаток CA: " + change.settings.fingerprint;
+    $("fingerprint").hidden = !change.settings.fingerprint;
+    $("certificate").value = change.settings.fingerprint ? "Сертификат сохранён" : "";
+    caPath = "";
+  }
   $("connection").textContent = status.paused
     ? "На паузе"
     : status.connected
@@ -303,7 +339,9 @@ function draw(status) {
   $("activity").textContent = "Заданий в работе: " + status.running;
   paintDot("chipSite", status.phase === "error" ? "error" : status.paused ? "stopped" : status.connected ? "idle" : status.phase === "connecting" ? "connecting" : "stopped");
   $("detail").textContent = status.message || "";
-  $("workState").textContent = status.phase === "stopping"
+  $("workState").textContent = waiting || applying
+    ? "Приём новых заданий приостановлен для изменения настроек"
+    : status.phase === "stopping"
     ? "Завершаем обработку"
     : status.running > 0
       ? (status.paused ? "Текущие задания завершаются · новые на паузе" : "Выполняем задания")
@@ -311,20 +349,21 @@ function draw(status) {
       : status.connected ? "Ожидаем задания от сервера"
       : status.phase === "connecting" ? "Подключаемся к серверу"
       : "Обработчик не запущен";
-  $("start").disabled = active || busy;
+  $("start").disabled = active || busy || applying || blocked;
   $("start").textContent = configured ? "Подключиться" : "Настроить подключение";
   form
     .querySelectorAll("input,button")
-    .forEach((input) => (input.disabled = active || busy));
-  $("connect").disabled = active || busy;
-  processingForm.querySelectorAll("input,button").forEach(input => input.disabled = busy);
+    .forEach((input) => (input.disabled = locked));
+  $("connect").textContent = active ? "Применить после текущих заданий" : "Сохранить и подключить";
+  processingForm.querySelectorAll("input,button").forEach(input => input.disabled = locked);
+  $("applyProcessing").textContent = active && processingForm.elements.workDir.value !== appliedWorkDir
+    ? "Применить после текущих заданий"
+    : "Сохранить настройки обработки";
   const audioGpu = processingForm.querySelector('input[name="audioMode"][value="gpu"]');
-  if (audioGpu) audioGpu.disabled = busy || (whisperBuild && whisperBuild !== "cuda");
-  processingForm.elements.workDir.disabled = active || busy;
-  $("chooseDirectory").disabled = active || busy;
+  if (audioGpu) audioGpu.disabled = locked || (whisperBuild && whisperBuild !== "cuda");
 
-  $("pause").disabled = !active || busy;
-  $("stop").disabled = !active || busy;
+  $("pause").disabled = !active || busy || applying || blocked;
+  $("stop").disabled = !active || locked;
   $("pause").textContent = status.paused ? "Продолжить" : "Пауза";
   drawModels(status.models);
   drawGenerationReadiness();
@@ -667,6 +706,12 @@ form.onsubmit = (event) => {
       ...processingInput(),
     });
     form.elements.token.value = "";
+    if (settings.pending) {
+      screen(false);
+      return;
+    }
+    caPath = "";
+    $("certificate").value = settings.fingerprint ? "Сертификат сохранён" : "";
     $("tokenHint").textContent =
       "Токен сохранён. Оставьте поле пустым, чтобы использовать его снова.";
     $("fingerprint").textContent = "Отпечаток CA: " + settings.fingerprint;
@@ -676,6 +721,7 @@ form.onsubmit = (event) => {
     screen(false);
   });
 };
+$("cancelConfig").onclick = () => action(() => window.processor.cancelConfig());
 $("pause").onclick = () =>
   action(() => window.processor.pause(!current.paused));
 $("stop").onclick = () => action(() => window.processor.stop());

@@ -6,10 +6,10 @@
 ## Не выполнено
 
 - [ ] **Субтитры: создание, перевод и замена языков**
-      Заведено 2026-11-15. Worker: VTT-перевод отдельной веткой без ASR/видео; контракт `params.input=vtt` и `inputKinds`. Backend и Frontend сайта не начаты.
-  - [ ] **Бэк / ядро** — [Worker-план](./plan/lesson-subtitles-management-plan.md) выполнен; [Backend сайта](../../LRIGHT/serverBreasts/docs/plan/lesson-subtitles-management-plan.md) открыт.
-  - [ ] **Фронт / панель или приложение** — [Frontend сайта](../../LRIGHT/front/docs/plan/lesson-subtitles-management-plan.md); панель воркера не потребовалась: стадия `TRANSLATING` и `inputKinds` уже в протоколе.
-  - [ ] **Тестирование / приёмка** — unit/integration воркера добавлены; [SUB-01…10](./testing/lesson-subtitles-management.md) ждут сайт.
+      Заведено 2026-11-15. Worker: VTT-перевод отдельной веткой без ASR/видео; контракт `params.input=vtt` и `inputKinds`. На сайте готов перевод сохранённой дорожки. Запуск из опубликованного HLS отложен.
+  - [x] **Бэк / ядро** — [Worker-план](./plan/lesson-subtitles-management-plan.md) выполнен; [Backend сайта](../../LRIGHT/serverBreasts/docs/plan/archive/lesson-subtitles-management-plan.md) готов.
+  - [x] **Фронт / панель или приложение** — [Frontend сайта](../../LRIGHT/front/docs/archive/Plans/lesson-subtitles-management-plan.md); панель воркера не потребовалась: стадия `TRANSLATING` и `inputKinds` уже в протоколе.
+  - [ ] **Тестирование / приёмка** — unit/integration воркера добавлены; [SUB-01…10](./testing/lesson-subtitles-management.md) открыты.
 
 - [ ] **Устройства: основные и помощники**
       Выпущено в worker-v0.1.12; проверки CI и панели Desktop/Mobile пройдены. Помощник Windows успешно выполнил две реальные загрузки. Проверка распределения между устройствами отложена владельцем до появления второго компьютера. Результаты — в чеклисте.
@@ -34,6 +34,9 @@
   - [ ] **Бэк / ядро** — [план](./plan/macos-processor-plan.md).
   - [ ] **Фронт / панель или приложение** — интерфейс и состояния по [плану](./plan/macos-processor-plan.md#этап-2--интерфейс-и-поставка).
   - [ ] **Тестирование / приёмка** — [чеклист](./testing/macos-processor.md).
+
+- [ ] **Удобство ежедневной работы с Worker**
+      [План и приёмка](./plan/worker-usability-plan.md). Применение настроек после текущих заданий, запуск и остановка всех GitHub runner, исправление вёрстки и сокращение текста на основных экранах.
 
 ## На вырост
 

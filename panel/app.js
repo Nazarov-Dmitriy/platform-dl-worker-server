@@ -73,6 +73,7 @@ function on(id, event, fn) {
       if (state.ops) {
         $("opsMaintenanceOn").disabled = !!state.ops.maintenance;
         $("opsMaintenanceOff").disabled = !state.ops.maintenance;
+        $("opsPrepare").disabled = ["waiting", "ready"].includes(state.ops.updatePreparation);
       }
       if (updateStatus) showUpdateStatus(updateStatus);
       if (certificateStatus) showPublicCertificate(certificateStatus);
@@ -111,6 +112,7 @@ function selectTab(tab) {
   if (tab === "audit" && state.role === "OWNER" && overviewReady) void loadAudit();
   if (tab === "errors" && state.role === "OWNER" && overviewReady) void loadErrors();
   if (tab === "updates") void loadPublicCertificate();
+  if (tab === "ops" && overviewReady) void refreshOpsPreparation();
   if (tab === "overview" && overviewReady) void refreshOverview();
 }
 $("nav").addEventListener("click", (e) => {
@@ -705,8 +707,25 @@ on("opsMaintenanceOff", "click", () =>
 );
 on("opsBackup", "click", () => opsAction("POST", "/api/v2/admin/backup", {}, "Резервная копия базы сохранена на сервере."));
 on("opsPrepare", "click", () =>
-  opsAction("POST", "/api/v2/admin/update-prepare", {}, "Выдача приостановлена. Проверьте готовность к обновлению выше. После ручных работ нажмите «Возобновить выдачу»."),
+  opsAction("POST", "/api/v2/admin/update-prepare", {}, "Подготовка запрошена."),
 );
+let refreshingOpsPreparation = false;
+async function refreshOpsPreparation() {
+  if (refreshingOpsPreparation || document.hidden || state.role !== "OWNER" ||
+      document.querySelector('[data-panel="ops"]').hidden) return;
+  refreshingOpsPreparation = true;
+  try {
+    const ops = await api("/api/v2/admin/ops");
+    renderOps(ops, state.opsDiagnostics);
+  } catch (error) {
+    reportTo("opsOut", error);
+  } finally {
+    refreshingOpsPreparation = false;
+  }
+}
+setInterval(() => {
+  if (state.ops?.updatePreparation === "waiting") void refreshOpsPreparation();
+}, 2000);
 async function init() {
   try {
     const session = await api("/api/v2/admin/session");

@@ -422,12 +422,18 @@ function details(target, pairs) {
 }
 function renderOps(data, diagnostics) {
   state.ops = data;
+  state.opsDiagnostics = diagnostics;
+  const preparationText = {
+    waiting: data.running || data.offered ? "Ожидаем завершения назначений" : "Создаём резервную копию",
+    error: "Ошибка резервного копирования. Проверьте журнал сервера и повторите подготовку.",
+    ready: "Копия сохранена. Можно обновлять сервер. После установки возобновите выдачу.",
+  }[data.updatePreparation] || "Не подготовлен";
   const rows = [
     ["Режим", data.maintenance ? "Выдача заданий приостановлена" : "Выдача заданий включена"],
     ["В очереди", data.queued],
     ["Назначается", data.offered],
     ["В работе", data.running],
-    ["Готовность к обновлению", data.updateReady ? "Готов" : "Не подготовлен"],
+    ["Готовность к обновлению", preparationText],
   ];
   if (diagnostics) {
     rows.push(
@@ -448,6 +454,7 @@ function renderOps(data, diagnostics) {
   $("stat-running").textContent = data.running ?? "—";
   $("opsMaintenanceOn").disabled = !!data.maintenance;
   $("opsMaintenanceOff").disabled = !data.maintenance;
+  $("opsPrepare").disabled = ["waiting", "ready"].includes(data.updatePreparation);
 }
 
 const auditLabels = {

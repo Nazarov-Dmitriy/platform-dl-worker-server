@@ -28,6 +28,7 @@ type OpsStatus struct {
 	LastBackup         string   `json:"lastBackup,omitempty"`
 	Backups            []string `json:"backups"`
 	UpdateReady        bool     `json:"updateReady"`
+	UpdatePreparation  string   `json:"updatePreparation,omitempty"`
 	SnapshotIncomplete bool     `json:"snapshotDoesNotIncludeLaterChanges"`
 }
 
@@ -40,6 +41,7 @@ func (s *Store) OpsStatus(ctx context.Context) (OpsStatus, error) {
 	_ = s.db.QueryRowContext(ctx, "SELECT CAST(value AS INTEGER) FROM metadata WHERE key='restore_generation'").Scan(&gen)
 	st.Maintenance = maint == "1"
 	st.LastBackup = last
+	_ = s.db.QueryRowContext(ctx, "SELECT value FROM metadata WHERE key='update_preparation'").Scan(&st.UpdatePreparation)
 	st.RestoreGeneration = gen
 	if e := s.db.QueryRowContext(ctx, "SELECT count(*) FROM jobs WHERE status='QUEUED'").Scan(&st.Queued); e != nil {
 		return st, e
@@ -50,7 +52,7 @@ func (s *Store) OpsStatus(ctx context.Context) (OpsStatus, error) {
 	if e := s.db.QueryRowContext(ctx, "SELECT count(*) FROM assignments WHERE state IN ('RUNNING','CANCELLING','RELEASING')").Scan(&st.Running); e != nil {
 		return st, e
 	}
-	st.UpdateReady = st.Maintenance && st.Running == 0 && st.Offered == 0
+	st.UpdateReady = st.Maintenance && st.Running == 0 && st.Offered == 0 && st.UpdatePreparation == "ready"
 	st.Backups = listBackupNames(s.backupDir())
 	return st, nil
 }
@@ -59,6 +61,8 @@ func (s *Store) SetMaintenance(ctx context.Context, a AdminActor, enabled bool) 
 	if e := requireOwner(a); e != nil {
 		return OpsStatus{}, e
 	}
+	s.updatePreparation.Lock()
+	defer s.updatePreparation.Unlock()
 	v := "0"
 	kind := "MAINTENANCE_OFF"
 	if enabled {
@@ -68,6 +72,11 @@ func (s *Store) SetMaintenance(ctx context.Context, a AdminActor, enabled bool) 
 	e := s.transaction(ctx, func(tx *sql.Tx) error {
 		if _, e := tx.Exec("INSERT INTO metadata(key,value) VALUES('maintenance',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", v); e != nil {
 			return e
+		}
+		if !enabled {
+			if _, e := tx.Exec("DELETE FROM metadata WHERE key='update_preparation'"); e != nil {
+				return e
+			}
 		}
 		return audit(tx, s.now().UnixMilli(), kind, a.ID, "")
 	})
@@ -92,7 +101,7 @@ func (s *Store) Snapshot(ctx context.Context, keep int) (string, error) {
 	if e := os.MkdirAll(dir, 0700); e != nil {
 		return "", e
 	}
-	name := "dispatcher-" + s.now().UTC().Format("20060102T150405Z") + ".db"
+	name := "dispatcher-" + s.now().UTC().Format("20060102T150405.000000000Z") + ".db"
 	dest := filepath.Join(dir, name)
 	if _, e := s.db.ExecContext(ctx, "VACUUM INTO "+sqliteLiteral(dest)); e != nil {
 		return "", e
@@ -129,27 +138,65 @@ func (s *Store) AdminSnapshot(ctx context.Context, a AdminActor, keep int) (map[
 }
 
 func (s *Store) PrepareUpdate(ctx context.Context, a AdminActor) (map[string]any, error) {
-	st, e := s.SetMaintenance(ctx, a, true)
+	if e := requireOwner(a); e != nil {
+		return nil, e
+	}
+	s.updatePreparation.Lock()
+	defer s.updatePreparation.Unlock()
+	if e := s.transaction(ctx, func(tx *sql.Tx) error {
+		result, e := tx.Exec("INSERT INTO metadata(key,value) VALUES('update_preparation','waiting') ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE metadata.value='error'")
+		if e != nil {
+			return e
+		}
+		changed, e := result.RowsAffected()
+		if e != nil || changed == 0 {
+			return e
+		}
+		if _, e := tx.Exec("INSERT INTO metadata(key,value) VALUES('maintenance','1') ON CONFLICT(key) DO UPDATE SET value=excluded.value"); e != nil {
+			return e
+		}
+		return audit(tx, s.now().UnixMilli(), "MAINTENANCE_ON", a.ID, "update preparation")
+	}); e != nil {
+		return nil, e
+	}
+	st, e := s.OpsStatus(ctx)
 	if e != nil {
 		return nil, e
 	}
-	if st.Running > 0 || st.Offered > 0 {
-		return map[string]any{"ops": st, "snapshot": "", "message": "Wait until offered and running assignments reach zero, then retry"}, nil
+	path := ""
+	if st.UpdateReady {
+		path = st.LastBackup
 	}
-	path, e := s.Snapshot(ctx, defaultBackupKeep)
-	if e != nil {
-		return nil, e
+	return map[string]any{"ops": st, "snapshot": path}, nil
+}
+
+func (s *Store) AdvanceUpdatePreparation(ctx context.Context) error {
+	s.updatePreparation.Lock()
+	defer s.updatePreparation.Unlock()
+	var waiting bool
+	e := s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM metadata WHERE key='update_preparation' AND value='waiting')").Scan(&waiting)
+	if e != nil || !waiting {
+		return e
 	}
-	st, e = s.OpsStatus(ctx)
-	if e != nil {
-		return nil, e
+	st, e := s.OpsStatus(ctx)
+	if e != nil || !st.Maintenance || st.Offered != 0 || st.Running != 0 {
+		return e
 	}
-	return map[string]any{"ops": st, "snapshot": path, "message": "Replace the dispatcher image, then docker compose up. Rollback uses restore from this snapshot if the schema is incompatible."}, nil
+	_, backupErr := s.Snapshot(ctx, defaultBackupKeep)
+	phase := "ready"
+	if backupErr != nil {
+		phase = "error"
+	}
+	_, e = s.db.ExecContext(ctx, "UPDATE metadata SET value=? WHERE key='update_preparation'", phase)
+	return errors.Join(backupErr, e)
 }
 
 func (s *Store) SealRestore(ctx context.Context) (string, error) {
 	next := UUID()
 	e := s.transaction(ctx, func(tx *sql.Tx) error {
+		if _, e := tx.Exec("DELETE FROM metadata WHERE key='update_preparation'"); e != nil {
+			return e
+		}
 		var gen int
 		_ = tx.QueryRow("SELECT CAST(value AS INTEGER) FROM metadata WHERE key='restore_generation'").Scan(&gen)
 		gen++

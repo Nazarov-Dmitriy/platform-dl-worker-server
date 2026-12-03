@@ -362,6 +362,9 @@ func run(args []string) error {
 				log.Print("lease expiry failed; durable queue retained")
 				reporter.ReportCode(ctx, "SCHEDULER_EXPIRE", "Lease expiry failed; durable queue retained", "scheduler", "")
 			}
+			if e := store.AdvanceUpdatePreparation(ctx); e != nil {
+				log.Print("manual update preparation failed; inspect dispatcher backups")
+			}
 		case <-prune.C:
 			if certificates != nil {
 				if e := certificates.Refresh(); e != nil {

@@ -16,6 +16,13 @@ let agent: Agent | undefined,
 // race for the same work directory and the same disk budget.
 let fetching: { id: string; revision: string; progress: number } | undefined;
 let modelError = "";
+let drainId: string | undefined;
+
+function drainReady() {
+  return !!agent?.draining && agent.session && !agent.closing &&
+    !agent.running.size && !agent.journal.state.attempts.length &&
+    !agent.journal.state.outbox.length && !agent.pendingCommands && !fetching;
+}
 
 // What the Models screen needs: this machine, what the site allows, and what
 // is already here. The screen never computes a path or a URL of its own.
@@ -71,20 +78,24 @@ function modelsView() {
 function status(message?: string) {
   if (message) lastMessage = message;
   if (agent?.session) lastMessage = "";
+  const models = modelsView();
   process.send?.({
     type: "status",
     status: {
       phase: agent?.session ? "connected" : agent ? "connecting" : "stopped",
       connected: !!agent?.session,
       running: agent?.running.size || 0,
+      drainReady: drainReady(),
+      drainId,
+      diskReady: !!models?.environment.diskReady,
       processing: agent ? { maxParallel: agent.config.maxParallel, cpuThreads: agent.config.cpuThreads,
         videoMode: agent.config.videoMode, audioMode: agent.config.audioMode, generationMode: agent.config.generationMode } : undefined,
       jobs: agent ? [...agent.running.values()].map(r => ({
         id: r.attempt.jobId, type: r.job?.type || "media.transcode",
         stage: r.stage, progress: r.progress, encoder: r.encoder, download: r.download,
       })) : [],
-      paused: !!agent?.config.paused,
-      models: modelsView(),
+      paused: !!(agent?.config.paused || agent?.localPaused),
+      models,
       message:
         lastMessage ||
         (agent?.session ? "Подключено к серверу." : "Подключаемся к серверу…"),
@@ -132,6 +143,7 @@ process.on("message", async (input: any) => {
     if (input?.type === "start") {
       if (agent || starting) throw Error("ALREADY_RUNNING");
       starting = true;
+      drainId = input.draining === true ? input.drainId : undefined;
       if (
         typeof input.token !== "string" ||
         !input.token ||
@@ -161,6 +173,8 @@ process.on("message", async (input: any) => {
           status("Сервер отклонил запрос. Проверьте ID и токен устройства.");
         else if (event === "CONNECTED") status();
       });
+      agent.draining = drainId !== undefined;
+      agent.localPaused = journal.state.desktopPaused === true;
       if (nativeAutostart !== undefined) updateAutostartState(nativeAutostart);
       else if (typeof input.autostartEnabled === "boolean")
         updateAutostartState(input.autostartEnabled);
@@ -172,11 +186,28 @@ process.on("message", async (input: any) => {
       agent &&
       typeof input.paused === "boolean"
     ) {
+      agent.localPaused = input.paused;
+      agent.journal.state.desktopPaused = input.paused;
       agent.config.paused = input.paused;
       if (agent.journal.state.appliedSettings)
         agent.journal.state.appliedSettings.paused = input.paused;
       agent.journal.save();
+      agent.nextHeartbeat = 0;
       status();
+    } else if (input?.type === "drain") {
+      drainId = input.enabled === true ? input.id : undefined;
+      if (agent) {
+        agent.draining = drainId !== undefined;
+        agent.nextHeartbeat = 0;
+        status();
+      }
+    } else if (input?.type === "drain-stop" && input.id === drainId) {
+      if (drainReady()) {
+        process.send?.({ type: "drain-stopping", id: drainId });
+        await stop();
+      } else {
+        process.send?.({ type: "drain-retry", id: drainId });
+      }
     } else if (input?.type === "processing" && agent) {
       const s = input.settings;
       if (!Number.isInteger(s?.maxParallel) || s.maxParallel < 1 || s.maxParallel > 64 ||
@@ -186,6 +217,7 @@ process.on("message", async (input: any) => {
       Object.assign(agent.config, s, { localSettings: true });
       agent.nextHeartbeat = 0;
       status("Настройки обработки применены. Текущие задания продолжаются; режимы и потоки применятся к новым.");
+      process.send?.({ type: "processing-applied", requestId: input.requestId });
     } else if (input?.type === "model" && agent) {
       modelError = "";
       try {

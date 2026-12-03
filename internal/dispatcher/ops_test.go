@@ -38,6 +38,52 @@ func TestOperatorCannotSnapshot(t *testing.T) {
 	}
 }
 
+func TestPrepareUpdateWaitsForOutstandingAssignmentAndSurvivesRestart(t *testing.T) {
+	s, _, dbPath := openTest(t)
+	device, session := testDevice(t, s)
+	submit(t, s, testSite(t, s, 4))
+	assignment := offer(t, s, device, session)
+	owner := AdminActor{ID: "o", Role: "OWNER"}
+	if _, err := s.PrepareUpdate(testContext, owner); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AdvanceUpdatePreparation(testContext); err != nil {
+		t.Fatal(err)
+	}
+	st, err := s.OpsStatus(testContext)
+	if err != nil || st.UpdatePreparation != "waiting" || st.UpdateReady || len(st.Backups) != 0 {
+		t.Fatalf("outstanding offer must delay backup: %+v %v", st, err)
+	}
+	if err := s.Decline(testContext, device, session, assignment.Fence); err != nil {
+		t.Fatal(err)
+	}
+	config := s.config
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(dbPath, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	for i := 0; i < 2; i++ {
+		if err := reopened.AdvanceUpdatePreparation(testContext); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := reopened.PrepareUpdate(testContext, owner); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st, err = reopened.OpsStatus(testContext)
+	if err != nil || !st.UpdateReady || !st.Maintenance || len(st.Backups) != 1 {
+		t.Fatalf("expected one backup and paused issuance: %+v %v", st, err)
+	}
+	st, err = reopened.SetMaintenance(testContext, owner, false)
+	if err != nil || st.UpdateReady || st.UpdatePreparation != "" {
+		t.Fatalf("resuming must clear preparation: %+v %v", st, err)
+	}
+}
+
 func TestBackupRestoreRotatesEpoch(t *testing.T) {
 	s, _, _ := openTest(t)
 	old := s.Epoch()

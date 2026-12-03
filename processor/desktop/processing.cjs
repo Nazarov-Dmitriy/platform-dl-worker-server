@@ -1,15 +1,12 @@
 const { availableParallelism } = require("node:os");
+const { posix, win32 } = require("node:path");
 function rebaseWorkPath(path, fromDir, toDir) {
   if (typeof path !== "string" || !fromDir || !toDir) return path;
-  const slash = (p) => String(p).replace(/[\\/]+$/, "").replace(/\//g, "\\");
-  const from = slash(fromDir),
-    to = slash(toDir),
-    value = path.replace(/\//g, "\\");
-  if (value.toLowerCase() === from.toLowerCase()) return to;
-  const prefix = from + "\\";
-  if (value.toLowerCase().startsWith(prefix.toLowerCase()))
-    return to + value.slice(from.length);
-  return path;
+  const paths = /^[A-Za-z]:|^\\\\/.test(fromDir) ? win32 : posix;
+  if (!paths.isAbsolute(path)) return path;
+  const relative = paths.relative(fromDir, path);
+  if (relative === ".." || relative.startsWith(".." + paths.sep) || paths.isAbsolute(relative)) return path;
+  return paths.join(toDir, relative);
 }
 function remapWorkDirModels(journal, fromDir, toDir) {
   if (!journal || fromDir === toDir) return journal;
