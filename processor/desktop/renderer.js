@@ -826,6 +826,8 @@ function ciEntryDraw(root, status) {
   root.querySelector(".ci-dot").setAttribute("data-phase", phase);
   root.querySelector(".ci-entry-title").textContent = ciEntryTitle(root);
   root.querySelector(".ci-entry-status").textContent = status?.message || ({ stopped: "Сборки остановлены.", connecting: "Подключение к GitHub…", idle: "Готов принимать сборки.", busy: "Выполняется сборка.", maintenance: "Обслуживание диска сборок…", error: "Ошибка runner." })[phase] || "Состояние неизвестно.";
+  if (phase !== "maintenance" && status?.diskMaintenanceMessage)
+    root.querySelector(".ci-entry-status").textContent += " " + status.diskMaintenanceMessage;
 }
 function ciRepoLine(repo) {
   const phase = ciPhase(repo.status);
@@ -1004,8 +1006,8 @@ function ciPaintMaintenance(status) {
   $("ciMaintenanceSetup").hidden = !needsSetup;
   $("ciMaintenanceSetup").disabled = needsSetup ? ciBusy : false;
   $("ciMaintenanceStatus").textContent = needsSetup
-    ? "Сжатие диска ещё не настроено. Настройте один раз — дальше оно будет выполняться после каждой сборки."
-    : (status.message || "Сжатие диска настроено и выполняется после сборок.");
+    ? "Настройте задачу сжатия диска Windows. Она будет запускаться после сборок."
+    : (status.message || "Задача сжатия диска Windows настроена.");
 }
 // A status push can be missed while the page is still loading: pull the live state as well,
 // otherwise running builds keep showing as stopped.
@@ -1091,8 +1093,8 @@ ciList.addEventListener("click", event => {
   if (btn.classList.contains("ci-start")) return ciAction(ciNotice, async () => { await window.processor.ciStart(id); });
   if (btn.classList.contains("ci-stop")) return ciAction(ciNotice, async () => { await window.processor.ciStop(id); });
   if (btn.classList.contains("ci-clean")) return ciAction(notice, async () => {
-    await window.processor.ciClean(id);
-    notice.textContent = "Диск сборок сжат, сборки перезапущены.";
+    const { result } = await window.processor.ciClean(id);
+    notice.textContent = result.message;
     void ciRefreshMaintenance().catch(() => {});
   });
   if (btn.classList.contains("ci-remove")) {

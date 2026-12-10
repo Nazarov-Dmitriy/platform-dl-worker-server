@@ -227,3 +227,20 @@ test("maintenance refuses to interrupt a running job and flags a missing one-tim
   runner.update({ phase: "idle", connected: true, busy: false });
   await assert.rejects(runner.clean(), error => error.needsSetup === true && /администратора/.test(error.message));
 });
+
+test("manual cleanup reports a Docker failure and keeps a stopped runner stopped", async () => {
+  const maintenance = maintenanceStub();
+  const runner = new CiRunner({
+    platform: "win32",
+    diskMaintenance: maintenance,
+    run: async spec => {
+      if (spec.args.includes(STOP_IF_IDLE)) return { code: 70, output: "" };
+      if (spec.args.includes(PRUNE)) return { code: 83, output: "" };
+      assert.fail("A stopped runner must not restart");
+    },
+  });
+  await assert.rejects(runner.clean(input), /BuildKit.*83/);
+  assert.deepEqual(maintenance.calls, ["status"]);
+  assert.equal(runner.state.phase, "stopped");
+  assert.match(runner.state.diskMaintenanceMessage, /BuildKit.*83/);
+});

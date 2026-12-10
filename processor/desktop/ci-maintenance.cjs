@@ -1,25 +1,21 @@
 const { execFile } = require("node:child_process");
+const { randomUUID } = require("node:crypto");
 const fs = require("node:fs");
 const { join } = require("node:path");
 const { tmpdir } = require("node:os");
-const {
-  inspectWslDisk,
-  findDiskFolder,
-  terminateDistro,
-  DISK_NAME,
-} = require("./ci-wsl.cjs");
+const { inspectWslDisk, terminateDistro, DISK_NAME } = require("./ci-wsl.cjs");
 
-// The scheduled task "Worker-Processor-CompactVHD" is created once, elevated.
-// Its /tr command points at a fixed request file, so a VHD that moved to another
-// disk never requires re-elevation: the request is re-written before each run.
 const TASK_NAME = "Worker-Processor-CompactVHD";
+const TASK_DESCRIPTION = "Worker Processor WSL disk compaction v2";
 const HELPER_SCRIPT = "compact-vhd.ps1";
 const REQUEST_FILE = "ci-compact-request.json";
 const RESULT_FILE = "ci-compact-result.json";
 
 function decode(value) {
-  if (Buffer.isBuffer(value)) return value.toString("utf8");
-  return String(value == null ? "" : value);
+  if (!Buffer.isBuffer(value)) return String(value ?? "");
+  if (value[1] === 0 || (value[0] === 255 && value[1] === 254))
+    return value.toString("utf16le").replace(/^\uFEFF/, "");
+  return value.toString("utf8");
 }
 
 function winRoot(env = process.env) {
@@ -35,75 +31,55 @@ function helperScript(dir = __dirname) {
   return join(dir, HELPER_SCRIPT);
 }
 
-function defaultRun(exec = execFile) {
-  return (exe, args, options = {}) =>
-    new Promise(resolve => {
-      exec(exe, args, { windowsHide: true, ...options }, (error, stdout, stderr) => {
-        const code = error && typeof error.code === "number" ? error.code : error ? -1 : 0;
-        resolve({ code, stdout: decode(stdout), stderr: decode(stderr) });
-      });
+function defaultRun(exe, args, options = {}) {
+  return new Promise(resolve => {
+    execFile(exe, args, { windowsHide: true, encoding: "buffer", ...options }, (error, stdout, stderr) => {
+      const code = error && typeof error.code === "number" ? error.code : error ? -1 : 0;
+      resolve({ code, stdout: decode(stdout), stderr: decode(stderr) });
     });
+  });
 }
 const defaultWait = ms => new Promise(resolve => setTimeout(resolve, ms));
+const psString = value => "'" + String(value).replace(/'/g, "''") + "'";
 
-// schtasks wants the whole command inside one /tr value with embedded quotes
-// escaped as \" and the leading/trailing pair escaped the same way.
-// /tr is limited to 261 characters, so the command must stay short: the helper
-// is copied next to the request file (short temp path) and reads its request
-// from its own folder instead of receiving a long -Request path.
-function quoteInner(path) {
-  return '\\"' + String(path).replace(/"/g, '\\"') + '\\"';
-}
-function taskRun(powershell, helper) {
-  return [
-    quoteInner(powershell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-    "-File", quoteInner(helper),
-  ].join(" ");
-}
-
-function escapeSingleQuote(value) {
-  return String(value).replace(/'/g, "''");
-}
-function setupScriptContent({ powershell, schtasks, helper, taskName = TASK_NAME }) {
-  const tr = taskRun(powershell, helper);
+function setupScriptContent({ powershell, helper, taskName = TASK_NAME }) {
+  const args = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + helper + '"';
   return [
     "$ErrorActionPreference = 'Stop'",
-    "try {",
-    "  $tr = '" + tr + "'",
-    "  & '" + escapeSingleQuote(schtasks) + "' /create /tn '" + escapeSingleQuote(taskName) +
-      "' /tr $tr /sc once /st 00:00 /rl HIGHEST /f",
-    "  exit $LASTEXITCODE",
-    "} catch {",
-    "  Write-Output $_.Exception.Message",
-    "  exit 1",
-    "}",
+    "$action = New-ScheduledTaskAction -Execute " + psString(powershell) + " -Argument " + psString(args),
+    "$principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Highest",
+    "$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 30)",
+    "Register-ScheduledTask -TaskName " + psString(taskName) +
+      " -Action $action -Principal $principal -Settings $settings -Description " + psString(TASK_DESCRIPTION) + " -Force | Out-Null",
   ].join("\r\n");
 }
 
 function elevationCommand(powershell, setupScript) {
   const args = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + setupScript + '"';
   return [
-    "Start-Process", "-Verb", "RunAs", "-Wait",
-    "-FilePath", "'" + escapeSingleQuote(powershell) + "'",
-    "-ArgumentList", "'" + escapeSingleQuote(args) + "'",
+    "$ErrorActionPreference = 'Stop'; $setup = Start-Process", "-Verb", "RunAs", "-Wait", "-PassThru", "-WindowStyle Hidden",
+    "-FilePath", psString(powershell),
+    "-ArgumentList", psString(args) + "; exit $setup.ExitCode",
   ].join(" ");
 }
 
 function createDiskMaintenance(options = {}) {
   const platform = options.platform ?? process.platform;
   const env = options.env || process.env;
-  const run = options.run || defaultRun();
+  const run = options.run || defaultRun;
   const wait = options.wait || defaultWait;
   const io = options.fs || fs;
-    const terminate = options.terminate || terminateDistro;
+  const terminate = options.terminate || terminateDistro;
   const powershell = options.powershell || powershellExe(env);
   const schtasks = options.schtasks || schtasksExe(env);
+  const wsl = join(winRoot(env), "System32", "wsl.exe");
   const helper = options.helper || helperScript();
   const directory = options.directory || join(tmpdir(), "worker-compact");
+  const helperCopy = join(directory, HELPER_SCRIPT);
   const taskName = options.taskName || TASK_NAME;
-  const requestPath = () => options.requestPath || join(directory, REQUEST_FILE);
-  const resultPath = () => options.resultPath || join(directory, RESULT_FILE);
-  const setupPath = () => options.setupPath || join(directory, "ci-compact-setup.ps1");
+  const request = options.requestPath || join(directory, REQUEST_FILE);
+  const resultFile = options.resultPath || join(directory, RESULT_FILE);
+  const setupFile = options.setupPath || join(directory, "ci-compact-setup.ps1");
 
   function vhdxOf(distribution) {
     const disk = inspectWslDisk(distribution, {
@@ -113,18 +89,16 @@ function createDiskMaintenance(options = {}) {
       roots: options.roots,
     });
     if (!disk.supported) throw Error("Сжатие диска доступно только на Windows WSL.");
-    const folder = findDiskFolder({
-      registeredPath: disk.registeredPath,
-      roots: options.roots,
-      exists: options.exists,
-    });
-    if (!folder) throw Error(disk.message || "Не найден диск " + distribution + " (" + DISK_NAME + ").");
-    return join(folder, DISK_NAME);
+    if (!disk.reachable) throw Error(disk.message || "Не найден диск " + distribution + " (" + DISK_NAME + ").");
+    return join(disk.registeredPath, DISK_NAME);
   }
 
-  async function taskExists() {
-    const result = await run(schtasks, ["/query", "/tn", taskName]);
-    return result.code === 0;
+  async function taskConfigured() {
+    const result = await run(schtasks, ["/query", "/tn", taskName, "/xml"]);
+    return result.code === 0 &&
+      result.stdout.includes("<Description>" + TASK_DESCRIPTION + "</Description>") &&
+      !result.stdout.includes("<Enabled>false</Enabled>") &&
+      io.existsSync(helperCopy);
   }
 
   async function status(distribution) {
@@ -137,32 +111,24 @@ function createDiskMaintenance(options = {}) {
     let vhdx = "", message = "";
     try { vhdx = vhdxOf(distribution); } catch (error) { message = error.message; }
     let configured = false;
-    try { configured = await taskExists(); } catch { /* querying may be restricted */ }
+    try { configured = await taskConfigured(); } catch { /* Task Scheduler may be unavailable. */ }
     return { supported: true, distribution, vhdx, configured, needsSetup: Boolean(vhdx) && !configured, message };
   }
 
   async function setup(distribution) {
-    if (platform !== "win32") throw Error("Сжатие диска доступно только на Windows WSL.");
-    const vhdx = vhdxOf(distribution);
+    vhdxOf(distribution);
     io.mkdirSync(directory, { recursive: true });
-    io.writeFileSync(
-      requestPath(),
-      JSON.stringify({ vhdx, resultPath: resultPath(), distribution }),
-      "utf8",
-    );
-          // Copy the helper next to the request file so the scheduled task /tr uses a
-          // short path and stays within schtasks' 261-char limit. The copy reads its
-          // request from $PSScriptRoot, so a moved VHD still needs no re-elevation.
-          const helperCopy = join(directory, HELPER_SCRIPT);
-          io.copyFileSync(helper, helperCopy);
-          const script = setupScriptContent({ powershell, schtasks, helper: helperCopy, taskName });
-    io.writeFileSync(setupPath(), script, "utf8");
-    await run(powershell, ["-NoProfile", "-NonInteractive", "-Command", elevationCommand(powershell, setupPath())]);
-    const configured = await taskExists();
+    io.copyFileSync(helper, helperCopy);
+    const script = setupScriptContent({ powershell, helper: helperCopy, taskName });
+    io.writeFileSync(setupFile, "\uFEFF" + script, "utf8");
+    const result = await run(powershell, ["-NoProfile", "-NonInteractive", "-Command", elevationCommand(powershell, setupFile)]);
+    const current = await status(distribution);
+    const configured = result.code === 0 && current.configured;
     return {
-      ...(await status(distribution)),
+      ...current,
       setupRan: true,
       configured,
+      needsSetup: !configured,
       message: configured
         ? "Сжатие диска настроено. Оно будет запускаться после сборок."
         : "Не удалось настроить сжатие. Подтвердите запуск от имени администратора.",
@@ -170,66 +136,53 @@ function createDiskMaintenance(options = {}) {
   }
 
   async function compact(distribution) {
-    if (platform !== "win32") throw Error("Сжатие диска доступно только на Windows WSL.");
     const vhdx = vhdxOf(distribution);
-    if (!(await taskExists())) {
+    if (!(await taskConfigured())) {
       const error = Error("Сначала настройте сжатие диска от имени администратора.");
       error.needsSetup = true;
       throw error;
     }
-    io.mkdirSync(directory, { recursive: true });
-    const file = resultPath();
-    io.rmSync(file, { force: true });
-    io.writeFileSync(
-      requestPath(),
-      JSON.stringify({ vhdx, resultPath: file, distribution }),
-      "utf8",
-    );
-    // Release WSL handles before the elevated diskpart run.
-        terminate(distribution);
+    const trimmed = await run(wsl, ["--distribution", distribution, "--user", "root", "--exec", "/usr/sbin/fstrim", "/"], { timeout: 180000 });
+    if (trimmed.code !== 0) throw Error("Не удалось передать свободные блоки диска Windows (TRIM, код " + trimmed.code + ").");
+
+    const requestId = randomUUID();
+    io.rmSync(resultFile, { force: true });
+    io.writeFileSync(request, JSON.stringify({ vhdx, resultPath: resultFile, requestId }), "utf8");
+    terminate(distribution);
     const started = await run(schtasks, ["/run", "/tn", taskName]);
-    if (started.code !== 0) {
-      throw Error("Не удалось запустить сжатие диска. Проверьте настройку от имени администратора.");
-    }
-    const timeoutMs = options.timeoutMs || 30 * 60 * 1000;
-    const deadline = Date.now() + timeoutMs;
+    if (started.code !== 0)
+      throw Error("Не удалось запустить задачу сжатия Windows (код " + started.code + "). Проверьте настройку сжатия.");
+
+    const deadline = Date.now() + (options.timeoutMs || 30 * 60 * 1000);
     while (Date.now() < deadline) {
-      if (io.existsSync(file)) {
-        try {
-          const parsed = JSON.parse(io.readFileSync(file, "utf8"));
-          io.rmSync(file, { force: true });
-          const exitCode = Number(parsed.exitCode ?? 1);
-          if (exitCode !== 0) throw Error(parsed.error || parsed.output || "Сжатие диска не завершилось.");
+      if (io.existsSync(resultFile)) {
+        const parsed = JSON.parse(io.readFileSync(resultFile, "utf8").replace(/^\uFEFF/, ""));
+        if (parsed.requestId === requestId) {
+          io.rmSync(resultFile, { force: true });
+          if (parsed.exitCode !== 0 || !parsed.compacted) throw Error(parsed.error || "Сжатие диска не завершилось.");
+          const { beforeBytes, afterBytes } = parsed;
+          if (!Number.isSafeInteger(beforeBytes) || !Number.isSafeInteger(afterBytes) || beforeBytes <= 0 || afterBytes <= 0)
+            throw Error("Windows не вернула размер диска после сжатия.");
+          const freed = beforeBytes - afterBytes;
+          const amount = freed < 1024 ** 3 / 100
+            ? freed + " байт"
+            : new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 }).format(freed / (1024 ** 3)) + " ГиБ";
           return {
-            vhdx,
-            message: "Диск " + DISK_NAME + " сжат.",
-            output: parsed.output || "",
-            beforeBytes: Number(parsed.beforeBytes || 0),
-            afterBytes: Number(parsed.afterBytes || 0),
+            vhdx, beforeBytes, afterBytes,
+            message: freed > 0 ? "Файл диска сборок уменьшился на " + amount + "."
+              : "Сжатие завершено. Размер файла диска сборок не уменьшился.",
           };
-        } catch (error) {
-          io.rmSync(file, { force: true });
-          throw error;
         }
       }
       await wait(2000);
     }
-    throw Error("Сжатие диска не завершилось за отведённое время.");
+    throw Error("Windows не вернула результат сжатия за отведённое время.");
   }
 
   return { directory, powershell, schtasks, helper, status, setup, compact, vhdxOf };
 }
 
 module.exports = {
-  TASK_NAME,
-  HELPER_SCRIPT,
-  REQUEST_FILE,
-  RESULT_FILE,
-  createDiskMaintenance,
-  taskRun,
-  setupScriptContent,
-  elevationCommand,
-  powershellExe,
-  schtasksExe,
-  helperScript,
+  TASK_NAME, TASK_DESCRIPTION, HELPER_SCRIPT, REQUEST_FILE, RESULT_FILE,
+  createDiskMaintenance, setupScriptContent, elevationCommand, powershellExe, schtasksExe, helperScript,
 };

@@ -129,7 +129,7 @@ runner=$(ls -1t "$diag"/Runner_*.log 2>/dev/null | head -1 || true)
 worker=$(ls -1t "$diag"/Worker_*.log 2>/dev/null | head -1 || true)
 event=
 step=
-if test -n "$runner"; then event=$(grep -E 'Running job: |Job .+ completed with result: |Listening for Jobs' "$runner" | tail -1 || true); fi
+if test -n "$runner"; then event=$(grep -E 'Running job: |Job .+ completed with result: ' "$runner" | tail -1 || true); fi
 if test -n "$worker"; then step=$(grep "Processing step: DisplayName=" "$worker" | tail -1 || true); fi
 printf '%s\\n' "$event"
 printf '%s\\n' "$step"
@@ -174,13 +174,14 @@ kill -TERM -- "-$pid"
 // Like STOP but refuses to kill a job that is currently running: it reads the
 // latest runner event line and bails out (exit 72) if a job just started.
 const STOP_IF_IDLE = `set -eu
+test -d "$1" || exit 70
 cd -- "$1"
-test -f .worker-ci.pid || exit 70
+if flock -n .worker-ci.lock -c true; then exit 70; fi
+test -f .worker-ci.pid || exit 71
 pid=$(cat .worker-ci.pid)
-case "$pid" in ''|*[!0-9]*) exit 70;; esac
-test "$pid" -gt 1 || exit 70
-test "$(readlink -f "/proc/$pid/cwd")" = "$(pwd -P)" || exit 70
-flock -n .worker-ci.lock -c true && exit 70
+case "$pid" in ''|*[!0-9]*) exit 71;; esac
+test "$pid" -gt 1 || exit 71
+test "$(readlink -f "/proc/$pid/cwd")" = "$(pwd -P)" || exit 71
 diag=$1/_diag
 runner=$(ls -1t "$diag"/Runner_*.log 2>/dev/null | head -1 || true)
 if test -n "$runner"; then
@@ -190,11 +191,20 @@ if test -n "$runner"; then
   esac
 fi
 kill -TERM -- "-$pid"
+flock -w 20 .worker-ci.lock -c true
 `;
 
-const PRUNE = `set -eu
-out=$(docker builder prune --all --force 2>&1 || true)
-printf '%s\\n' "$out" | tail -1
+const PRUNE = String.raw`set -eu
+docker --host unix:///var/run/docker.sock builder prune --all --force || exit 81
+volumes=$(docker --host unix:///var/run/docker.sock volume ls --quiet \
+  --filter dangling=true --filter driver=local --filter name=buildx_buildkit_) || exit 82
+remaining=0
+while IFS= read -r volume; do
+  if [[ "$volume" =~ ^buildx_buildkit_[a-zA-Z0-9_.-]+[0-9]+_state$ ]]; then
+    docker --host unix:///var/run/docker.sock volume rm -- "$volume" || remaining=1
+  fi
+done <<< "$volumes"
+test "$remaining" -eq 0 || exit 83
 `;
 
 async function releasePackage(fetcher = fetch) {
@@ -215,9 +225,9 @@ async function releasePackage(fetcher = fetch) {
 }
 
 class CiRunner extends EventEmitter {
-  constructor({ platform = process.platform, run = execute, spawnProcess = spawn, fetcher = fetch, inspectDisk = inspectWslDisk, diskMaintenance = null, maxUptimeMinutes = 90, now = Date.now } = {}) {
+  constructor({ platform = process.platform, run = execute, spawnProcess = spawn, fetcher = fetch, inspectDisk = inspectWslDisk, diskMaintenance = null, withMaintenance = (_settings, callback) => callback(), maxUptimeMinutes = 90, now = Date.now } = {}) {
     super();
-    Object.assign(this, { platform, run, spawnProcess, fetcher, inspectDisk, maintenance: diskMaintenance, maxUptimeMinutes, now, child: null, operation: false, stopping: false, sinceMaintenance: 0, state: { phase: "stopped", connected: false, busy: false } });
+    Object.assign(this, { platform, run, spawnProcess, fetcher, inspectDisk, maintenance: diskMaintenance, withMaintenance, maxUptimeMinutes, now, child: null, operation: false, stopping: false, sinceMaintenance: 0, state: { phase: "stopped", connected: false, busy: false } });
     this.sinceMaintenance = this.now();
   }
   update(values) { Object.assign(this.state, values); this.emit("status", { ...this.state }); return { ...this.state }; }
@@ -409,17 +419,35 @@ class CiRunner extends EventEmitter {
     this.stopping = true;
     try {
       const result = await this.run(command(settings, STOP_IF_IDLE, [], this.platform), { timeout: 30000 });
-      if (result.code === 72) {
-        const error = Error("Пока обслуживание готовилось, пришла новая сборка. Обслуживание отложено.");
-        error.deferred = true;
-        throw error;
-      }
-      // Non-zero here means the pid file is missing / runner already stopped.
+      if (result.code === 72) throw Error("Пока обслуживание готовилось, пришла новая сборка. Обслуживание отложено.");
+      if (result.code === 70 && !child) return false;
+      if (result.code !== 0) throw Error("Не удалось подтвердить остановку runner. Очистка отложена.");
       if (child && this.child) {
         await new Promise(resolve => { const timer = setTimeout(resolve, 15000); this.child.once("close", () => { clearTimeout(timer); resolve(); }); });
         if (this.child) throw Error("Runner ещё завершает работу. Повторите обслуживание позже.");
       }
+      return true;
     } finally { this.stopping = false; }
+  }
+
+  async pauseForMaintenance(settings, callback) {
+    if (this.state.busy) throw Error("В " + settings.repository + " выполняется сборка. Очистка отложена.");
+    const previous = { ...this.state };
+    let halted = false;
+    this.clearWatch();
+    this.update({ maintaining: true, phase: "maintenance", connected: false, busy: false, step: "", message: "Останавливаем runner для обслуживания диска…" });
+    try {
+      halted = await this.haltForMaintenance(settings);
+      return await callback();
+    } finally {
+      this.sinceMaintenance = this.now();
+      this.update({ maintaining: false });
+      if (halted) await this.startAfterMaintenance(settings);
+      else {
+        this.update(previous);
+        if (previous.connected) this.watch();
+      }
+    }
   }
 
   async maintenanceCycle(input = null) {
@@ -430,45 +458,32 @@ class CiRunner extends EventEmitter {
           ? "Сборка «" + job + "» ещё выполняется. Обслуживание отложено."
           : "Сборка ещё выполняется. Обслуживание отложено.");
       }
-      if (!this.maintenance) return { ...this.state, message: "Сжатие диска доступно только на Windows WSL." };
-      const settings = this.activeSettings || this.settings(input);
+      if (!this.maintenance) throw Error("Сжатие диска доступно только на Windows WSL.");
+      const settings = input ? this.settings(input) : this.activeSettings;
       if (!settings) throw Error("Сначала настройте репозиторий сборок.");
-      const status = await this.maintenance.status(settings.distribution);
-      if (!status.supported) throw Error(status.message || "Сжатие диска доступно только на Windows WSL.");
-      if (!status.configured) {
-        const error = Error("Сначала один раз настройте сжатие диска от имени администратора.");
-        error.needsSetup = true;
-        throw error;
-      }
-      this.state.maintaining = true;
-      this.clearWatch();
+      this.sinceMaintenance = this.now();
       try {
-        this.update({ phase: "maintenance", connected: false, busy: false, step: "", message: "Останавливаем runner для обслуживания диска…" });
-        try {
-          await this.haltForMaintenance(settings);
-        } catch (error) {
-          if (error.deferred) {
-            this.state.maintaining = false;
-            this.update({ phase: "idle", connected: true, busy: false, message: error.message });
-            this.watch();
-            return { ...this.state };
-          }
+        const status = await this.maintenance.status(settings.distribution);
+        if (!status.supported || (!status.vhdx && status.message)) throw Error(status.message);
+        if (!status.configured) {
+          const error = Error("Настройте сжатие диска от имени администратора.");
+          error.needsSetup = true;
           throw error;
         }
-        this.update({ message: "Очищаем кэш BuildKit…" });
-        await this.run(command(settings, PRUNE, [], this.platform), { timeout: 120000 });
-        this.update({ message: "Сжимаем диск сборок…" });
-        const compacted = await this.maintenance.compact(settings.distribution);
-        this.sinceMaintenance = this.now();
-        this.update({ phase: "connecting", connected: false, busy: false, message: compacted.message || "Диск сжат. Перезапускаем runner…" });
+        const compacted = await this.withMaintenance(settings, () =>
+          this.pauseForMaintenance(settings, async () => {
+            this.update({ message: "Очищаем кэш BuildKit…" });
+            const prune = await this.run(command(settings, PRUNE, [], this.platform), { timeout: 300000 });
+            if (prune.code !== 0) throw Error("Не удалось полностью очистить кэш Docker BuildKit (код " + prune.code + ").");
+            this.update({ message: "Сжимаем диск сборок…" });
+            return this.maintenance.compact(settings.distribution);
+          }));
+        this.update({ diskMaintenanceMessage: compacted.message });
+        return compacted;
       } catch (error) {
-        this.state.maintaining = false;
-        await this.startAfterMaintenance(settings);
-        this.update({ message: (error.message || "Ошибка обслуживания диска.") + (this.state.phase !== "connecting" && this.state.phase !== "idle" && this.state.phase !== "busy" ? " Runner не перезапущен." : "") });
-        return { ...this.state };
+        this.update({ diskMaintenanceMessage: error.message });
+        throw error;
       }
-      this.state.maintaining = false;
-      return this.startAfterMaintenance(settings);
     });
   }
   async clean(input) {

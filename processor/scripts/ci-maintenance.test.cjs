@@ -2,7 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
   createDiskMaintenance,
-  taskRun,
+  TASK_DESCRIPTION,
   setupScriptContent,
   elevationCommand,
 } = require("../desktop/ci-maintenance.cjs");
@@ -13,6 +13,8 @@ const registry = `HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersio
     VhdFileName    REG_SZ    ext4.vhdx
 `;
 const vhdx = "G:\\worker\\data\\ci-wsl\\ext4.vhdx";
+const taskXml = "<Description>" + TASK_DESCRIPTION + "</Description>";
+const copiedHelper = "X:\\compact\\compact-vhd.ps1";
 
 function memFs(initial = {}) {
   const store = new Map(Object.entries(initial));
@@ -51,14 +53,14 @@ function recordRun(results) {
 }
 
 test("status reports supported, configured and the resolved VHD path", async () => {
-  const io = memFs();
+  const io = memFs({ [copiedHelper]: "# helper" });
   const mm = createDiskMaintenance({
     platform: "win32",
     fs: io,
     query: () => registry,
     roots: [],
     exists: () => true,
-    run: async () => ({ code: 0, stdout: "", stderr: "" }),
+    run: async () => ({ code: 0, stdout: taskXml, stderr: "" }),
     terminate: () => {},
     directory: "X:\\compact",
   });
@@ -91,9 +93,9 @@ test("status is unsupported off Windows with a plain message", async () => {
   assert.match(status.message, /только на Windows WSL/);
 });
 
-test("setup writes the request file and installs an elevated schtasks entry", async () => {
+test("setup installs an elevated on-demand task", async () => {
   const io = memFs({ "X:\\source\\compact-vhd.ps1": "# helper" });
-  const run = recordRun([{ code: 0, stdout: "", stderr: "" }]);
+  const run = recordRun([{ code: 0, stdout: taskXml, stderr: "" }]);
   const mm = createDiskMaintenance({
     platform: "win32",
     fs: io,
@@ -109,33 +111,30 @@ test("setup writes the request file and installs an elevated schtasks entry", as
   });
   const result = await mm.setup("Worker-CI");
   assert.equal(result.configured, true);
-  const request = JSON.parse(io.files.get("X:\\compact\\ci-compact-request.json"));
-  assert.equal(request.vhdx.toLowerCase(), vhdx.toLowerCase());
-  assert.equal(request.distribution, "Worker-CI");
-  // The helper is copied next to the request; the /tr must stay under 261 chars.
-  assert.equal(io.files.get("X:\\compact\\compact-vhd.ps1"), "# helper");
+  assert.equal(io.files.get(copiedHelper), "# helper");
   const query = run.calls.find(call => call.args.includes("/query"));
   assert.ok(query, "scheduled task existence is queried");
   const elevated = run.calls.find(call => call.args.includes("-Command"));
   assert.ok(elevated, "an elevated PowerShell command is launched");
   assert.match(elevated.args.join(" "), /RunAs/);
   const setupScript = io.files.get("X:\\compact\\ci-compact-setup.ps1") || "";
-  assert.match(setupScript, /\/create/);
-  assert.match(setupScript, /\/rl HIGHEST/);
-  assert.match(setupScript, /\/sc once \/st 00:00/);
+  assert.match(setupScript, /Register-ScheduledTask/);
+  assert.match(setupScript, /-LogonType Interactive -RunLevel Highest/);
+  assert.match(setupScript, /-AllowStartIfOnBatteries/);
+  assert.doesNotMatch(setupScript, /-Trigger/);
   assert.match(setupScript, /X:\\compact\\compact-vhd.ps1/);
   assert.doesNotMatch(setupScript, /-Request/);
 });
 
 test("compact rewrites the request, terminates the distro, runs the task and reads the result", async () => {
-  const io = memFs();
+  const io = memFs({ [copiedHelper]: "# helper" });
   const mirror = { terminated: [] };
-  const compiled = JSON.stringify({
+  const compiled = {
     exitCode: 0, compacted: true, beforeBytes: 1234, afterBytes: 567,
     output: "successfully compacted the virtual disk file", error: "",
-  });
+  };
   const run = recordRun([
-    { exact: "C:\\schtasks /query /tn Worker-Processor-CompactVHD", code: 0 },
+    { exact: "C:\\schtasks /query /tn Worker-Processor-CompactVHD /xml", code: 0, stdout: taskXml },
     { exact: "C:\\schtasks /run /tn Worker-Processor-CompactVHD", code: 0 },
   ]);
   const mm = createDiskMaintenance({
@@ -146,7 +145,9 @@ test("compact rewrites the request, terminates the distro, runs the task and rea
     exists: () => true,
     run: run.fn,
     wait: async () => {
-      io.files.set("X:\\compact\\ci-compact-result.json", compiled);
+      const request = JSON.parse(io.files.get("X:\\compact\\ci-compact-request.json"));
+      assert.equal(request.vhdx.toLowerCase(), vhdx.toLowerCase());
+      io.files.set("X:\\compact\\ci-compact-result.json", JSON.stringify({ ...compiled, requestId: request.requestId }));
     },
     terminate: name => mirror.terminated.push(name),
     schtasks: "C:\\schtasks",
@@ -155,23 +156,19 @@ test("compact rewrites the request, terminates the distro, runs the task and rea
   const result = await mm.compact("Worker-CI");
   assert.equal(result.beforeBytes, 1234);
   assert.equal(result.afterBytes, 567);
-  assert.match(result.message, /сжат/);
+  assert.match(result.message, /уменьшился на 667 байт/);
+  assert.ok(run.calls.some(call => call.args.includes("/usr/sbin/fstrim")));
   assert.deepEqual(mirror.terminated, ["Worker-CI"]);
   assert.equal(io.files.has("X:\\compact\\ci-compact-result.json"), false);
 });
 
-test("taskRun and setup script quote embedded quotes without breaking schtasks", () => {
-  const tr = taskRun('C:\\Windows\\powershell.exe', 'C:\\dir name\\compact-vhd.ps1');
-  assert.match(tr, /\\"/);
-  assert.ok(tr.length < 200, "task run string must stay under schtasks /tr limit: " + tr.length);
+test("setup script quotes paths containing spaces and apostrophes", () => {
   const script = setupScriptContent({
     powershell: "C:\\Windows\\powershell.exe",
-    schtasks: "C:\\Windows\\schtasks.exe",
-    helper: "C:\\dir name\\compact-vhd.ps1",
+    helper: "C:\\owner's dir\\compact-vhd.ps1",
     taskName: "Worker-Processor-CompactVHD",
   });
-  assert.match(script, /\/rl HIGHEST \/f/);
-  assert.match(script, /\/sc once \/st 00:00/);
+  assert.ok(script.includes('-File "C:\\owner\'\'s dir\\compact-vhd.ps1"'));
   const elevation = elevationCommand("C:\\Windows\\powershell.exe", "C:\\dir name\\setup.ps1");
   assert.match(elevation, /Start-Process/);
   assert.match(elevation, /-Verb RunAs/);

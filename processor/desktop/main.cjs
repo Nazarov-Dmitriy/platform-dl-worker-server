@@ -47,9 +47,25 @@ const { createDiskMaintenance } = require("./ci-maintenance.cjs");
 let ciRepos = [{ id: "worker-build", repository: "Nazarov-Dmitriy/dream-breasts-server", distribution: "Worker-CI", directory: "/home/worker/worker-ci-runner", name: "worker-build", enabled: true }];
 const ciRunners = new Map();
 const diskMaintenance = createDiskMaintenance();
+let maintainingDisk = false;
+async function withDiskMaintenance(callback) {
+  if (maintainingDisk) throw Error("Дождитесь завершения обслуживания диска сборок.");
+  maintainingDisk = true;
+  try { return await callback(); } finally { maintainingDisk = false; }
+}
 function ciRunnerFor(id) {
   if (!ciRunners.has(id)) {
-    const runner = new CiRunner({ diskMaintenance });
+    const runner = new CiRunner({
+      diskMaintenance,
+      withMaintenance: (settings, callback) => withDiskMaintenance(() => {
+        const peers = ciRepos.filter(entry => entry.id !== id && entry.distribution === settings.distribution);
+        const pauseAll = peers.reduceRight((next, entry) => () => {
+          const peer = ciRunnerFor(entry.id);
+          return peer.exclusive(() => peer.pauseForMaintenance(entry, next));
+        }, callback);
+        return pauseAll();
+      }),
+    });
     runner.on("status", status => {
       if (window && !window.isDestroyed()) window.webContents.send("processor:ci-status", { key: id, status });
     });
@@ -912,6 +928,7 @@ else {
     tray.on("click", show);
     handle("processor:ci-state", () => ({ repos: ciRepos.map(entry => ({ ...entry, status: ciRunners.get(entry.id)?.state || { phase: "stopped", connected: false, busy: false } })) }));
     handle("processor:ci-save", async input => {
+      if (maintainingDisk) throw Error("Дождитесь завершения обслуживания диска сборок.");
       const next = validateCiRepos(input);
       for (const entry of ciRepos) {
         const runner = ciRunners.get(entry.id);
@@ -935,7 +952,7 @@ else {
     handle("processor:ci-disk", input => inspectWslDisk(String(input?.distribution || ciRepos[0]?.distribution || "Worker-CI")));
     handle("processor:ci-retarget", input => {
       const distribution = String(input?.distribution || ciRepos[0]?.distribution || "Worker-CI");
-      const busy = [...ciRunners.values()].some(runner => runner.child || ["idle", "busy", "connecting"].includes(runner.state.phase));
+      const busy = maintainingDisk || [...ciRunners.values()].some(runner => runner.child || ["idle", "busy", "connecting"].includes(runner.state.phase));
       return retargetWslDisk(distribution, { busy });
     });
     handle("processor:ci-check", input => ciRunnerFor(input.id).check(input));
@@ -961,7 +978,7 @@ else {
     handle("processor:ci-maintenance-setup", async id => {
       const entry = ciRepos.find(item => item.id === id);
       if (!entry) throw Error("Репозиторий не найден.");
-      return diskMaintenance.setup(entry.distribution);
+      return withDiskMaintenance(() => diskMaintenance.setup(entry.distribution));
     });
     handle("processor:launch", (input) => {
       ensureConfigAvailable();
