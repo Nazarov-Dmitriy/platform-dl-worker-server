@@ -48,21 +48,24 @@ const defaultWait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 // schtasks wants the whole command inside one /tr value with embedded quotes
 // escaped as \" and the leading/trailing pair escaped the same way.
+// /tr is limited to 261 characters, so the command must stay short: the helper
+// is copied next to the request file (short temp path) and reads its request
+// from its own folder instead of receiving a long -Request path.
 function quoteInner(path) {
   return '\\"' + String(path).replace(/"/g, '\\"') + '\\"';
 }
-function taskRun(powershell, helper, requestPath) {
+function taskRun(powershell, helper) {
   return [
     quoteInner(powershell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-    "-File", quoteInner(helper), "-Request", quoteInner(requestPath),
+    "-File", quoteInner(helper),
   ].join(" ");
 }
 
 function escapeSingleQuote(value) {
   return String(value).replace(/'/g, "''");
 }
-function setupScriptContent({ powershell, schtasks, helper, requestPath, taskName = TASK_NAME }) {
-  const tr = taskRun(powershell, helper, requestPath);
+function setupScriptContent({ powershell, schtasks, helper, taskName = TASK_NAME }) {
+  const tr = taskRun(powershell, helper);
   return [
     "$ErrorActionPreference = 'Stop'",
     "try {",
@@ -147,7 +150,12 @@ function createDiskMaintenance(options = {}) {
       JSON.stringify({ vhdx, resultPath: resultPath(), distribution }),
       "utf8",
     );
-    const script = setupScriptContent({ powershell, schtasks, helper, requestPath: requestPath(), taskName });
+          // Copy the helper next to the request file so the scheduled task /tr uses a
+          // short path and stays within schtasks' 261-char limit. The copy reads its
+          // request from $PSScriptRoot, so a moved VHD still needs no re-elevation.
+          const helperCopy = join(directory, HELPER_SCRIPT);
+          io.copyFileSync(helper, helperCopy);
+          const script = setupScriptContent({ powershell, schtasks, helper: helperCopy, taskName });
     io.writeFileSync(setupPath(), script, "utf8");
     await run(powershell, ["-NoProfile", "-NonInteractive", "-Command", elevationCommand(powershell, setupPath())]);
     const configured = await taskExists();

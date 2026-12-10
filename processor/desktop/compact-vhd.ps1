@@ -1,11 +1,16 @@
 param(
-  [Parameter(Mandatory = $true)][string]$Request
+  [string]$Request = ''
 )
 # Runs elevated by the scheduled task "Worker-Processor-CompactVHD".
 # Reads a request JSON (vhdx, distribution, resultPath), terminates the WSL
 # distro, compacts the VHD with diskpart and writes result JSON.
+# When -Request is omitted, the JSON is read from the script's own folder, so
+# the scheduled task /tr stays short enough for schtasks' length limit.
 $ErrorActionPreference = 'Stop'
 $ResultPath = ''
+if (-not $Request) {
+  $Request = Join-Path $PSScriptRoot 'ci-compact-request.json'
+}
 
 function Write-Result([int]$ExitCode, [bool]$Compacted, [long]$Before, [long]$After, [string]$Output, [string]$Error) {
   $result = [ordered]@{

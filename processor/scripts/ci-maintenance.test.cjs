@@ -20,6 +20,7 @@ function memFs(initial = {}) {
     files: store,
     mkdirSync() {},
     writeFileSync(path, data, encoding) { store.set(String(path), Buffer.isBuffer(data) ? data.toString("utf8") : String(data)); },
+        copyFileSync(from, to) { const value = store.get(String(from)); if (value === undefined) throw Error("ENOENT: " + from); store.set(String(to), value); },
     readFileSync(path, encoding) { const value = store.get(String(path)); if (value === undefined) throw Error("ENOENT: " + path); return encoding === "utf8" ? String(value) : Buffer.from(String(value)); },
     existsSync(path) { return store.has(String(path)); },
     rmSync(path) { store.delete(String(path)); },
@@ -91,7 +92,7 @@ test("status is unsupported off Windows with a plain message", async () => {
 });
 
 test("setup writes the request file and installs an elevated schtasks entry", async () => {
-  const io = memFs();
+  const io = memFs({ "X:\\source\\compact-vhd.ps1": "# helper" });
   const run = recordRun([{ code: 0, stdout: "", stderr: "" }]);
   const mm = createDiskMaintenance({
     platform: "win32",
@@ -103,22 +104,27 @@ test("setup writes the request file and installs an elevated schtasks entry", as
     terminate: () => {},
     powershell: "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
     schtasks: "C:\\Windows\\System32\\schtasks.exe",
+    helper: "X:\\source\\compact-vhd.ps1",
     directory: "X:\\compact",
   });
   const result = await mm.setup("Worker-CI");
   assert.equal(result.configured, true);
-    const request = JSON.parse(io.files.get("X:\\compact\\ci-compact-request.json"));
-    assert.equal(request.vhdx.toLowerCase(), vhdx.toLowerCase());
-    assert.equal(request.distribution, "Worker-CI");
+  const request = JSON.parse(io.files.get("X:\\compact\\ci-compact-request.json"));
+  assert.equal(request.vhdx.toLowerCase(), vhdx.toLowerCase());
+  assert.equal(request.distribution, "Worker-CI");
+  // The helper is copied next to the request; the /tr must stay under 261 chars.
+  assert.equal(io.files.get("X:\\compact\\compact-vhd.ps1"), "# helper");
   const query = run.calls.find(call => call.args.includes("/query"));
   assert.ok(query, "scheduled task existence is queried");
-    const elevated = run.calls.find(call => call.args.includes("-Command"));
-    assert.ok(elevated, "an elevated PowerShell command is launched");
-    assert.match(elevated.args.join(" "), /RunAs/);
-    const setupScript = io.files.get("X:\\compact\\ci-compact-setup.ps1") || "";
-    assert.match(setupScript, /\/create/);
-    assert.match(setupScript, /\/rl HIGHEST/);
-    assert.match(setupScript, /\/sc once \/st 00:00/);
+  const elevated = run.calls.find(call => call.args.includes("-Command"));
+  assert.ok(elevated, "an elevated PowerShell command is launched");
+  assert.match(elevated.args.join(" "), /RunAs/);
+  const setupScript = io.files.get("X:\\compact\\ci-compact-setup.ps1") || "";
+  assert.match(setupScript, /\/create/);
+  assert.match(setupScript, /\/rl HIGHEST/);
+  assert.match(setupScript, /\/sc once \/st 00:00/);
+  assert.match(setupScript, /X:\\compact\\compact-vhd.ps1/);
+  assert.doesNotMatch(setupScript, /-Request/);
 });
 
 test("compact rewrites the request, terminates the distro, runs the task and reads the result", async () => {
@@ -155,13 +161,13 @@ test("compact rewrites the request, terminates the distro, runs the task and rea
 });
 
 test("taskRun and setup script quote embedded quotes without breaking schtasks", () => {
-  const tr = taskRun('C:\\Windows\\powershell.exe', 'C:\\dir name\\compact-vhd.ps1', 'C:\\dir name\\req.json');
+  const tr = taskRun('C:\\Windows\\powershell.exe', 'C:\\dir name\\compact-vhd.ps1');
   assert.match(tr, /\\"/);
+  assert.ok(tr.length < 200, "task run string must stay under schtasks /tr limit: " + tr.length);
   const script = setupScriptContent({
     powershell: "C:\\Windows\\powershell.exe",
     schtasks: "C:\\Windows\\schtasks.exe",
     helper: "C:\\dir name\\compact-vhd.ps1",
-    requestPath: "C:\\dir name\\req.json",
     taskName: "Worker-Processor-CompactVHD",
   });
   assert.match(script, /\/rl HIGHEST \/f/);
