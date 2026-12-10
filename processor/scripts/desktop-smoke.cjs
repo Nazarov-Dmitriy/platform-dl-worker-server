@@ -193,6 +193,7 @@ async function main() {
       assert.equal(restored.status.connected, true);
       assert.equal(restored.status.paused, true);
       assert.deepEqual(fs.readFileSync(credentialPath), credentialBefore);
+      assert.equal(await page.locator("#cancelConfig").isVisible(), false);
     }
     await page.locator("#pause").click();
     await page.locator("#stop").click();
@@ -306,8 +307,75 @@ async function main() {
       () => document.getElementById("connection").textContent === "Подключён",
     );
     await quit(reopened);
+    // A change that never reached a safe point stays on disk. After a restart the
+    // app must offer to cancel it instead of applying it silently.
+    const waitingWork = path.join(temporary, "waiting-work"),
+      pendingPath = path.join(profile, "pending-config.json");
+    fs.mkdirSync(waitingWork);
+    const before = JSON.parse(
+      fs.readFileSync(path.join(profile, "settings.json"), "utf8"),
+    ).workDir;
+    fs.writeFileSync(
+      pendingPath,
+      JSON.stringify({
+        id: require("node:crypto").randomUUID(),
+        phase: "waiting",
+        files: {},
+        workDir: waitingWork,
+        resetDeviceSettings: false,
+      }),
+    );
+    const waitingPage = await launch();
+    const waitingErrors = [];
+    waitingPage.on("pageerror", (error) => waitingErrors.push(error.message));
+    await waitingPage
+      .locator("#configChangeStatus")
+      .filter({ hasText: "Ждём завершения операций" })
+      .waitFor();
+    assert.equal(
+      await waitingPage.locator("#connection").textContent(),
+      "Не запущен",
+      "Ожидающее изменение не подключает обработчик само",
+    );
+    assert.equal(await waitingPage.locator("#cancelConfig").isVisible(), true);
+    assert.equal(
+      (await waitingPage.evaluate(() => window.processor.state())).settings
+        .workDir,
+      before,
+      "Ожидающее изменение не подменяет рабочую папку до применения",
+    );
+    assert.equal(fs.existsSync(pendingPath), true, "Ожидание сохранено до перезапуска");
+    await waitingPage.locator("#cancelConfig").click();
+    await waitingPage
+      .locator("#configChangeStatus")
+      .filter({ hasText: "Изменение отменено." })
+      .waitFor();
+    assert.equal(fs.existsSync(pendingPath), false, "Отмена снимает ожидающее изменение");
+    assert.equal(await waitingPage.locator("#cancelConfig").isVisible(), false);
+    const cancelled = await waitingPage.evaluate(() => window.processor.state());
+    assert.equal(cancelled.settings.workDir, before);
+    await waitingPage.locator("#start").click();
+    await waitingPage.waitForFunction(
+      () => document.getElementById("connection").textContent === "Подключён",
+    );
+    assert.equal(
+      (await waitingPage.evaluate(() => window.processor.state())).settings.workDir,
+      before,
+      "После отмены обработчик работает со старой папкой",
+    );
+    assert.equal(
+      await waitingPage.locator("#cancelConfig").isVisible(),
+      false,
+      "После отмены приём заданий восстановлен",
+    );
+    assert.deepEqual(waitingErrors, []);
+    await waitingPage.locator("#stop").click();
+    await waitingPage.waitForFunction(
+      () => document.getElementById("connection").textContent === "Не запущен",
+    );
+    await quit(waitingPage);
     console.log(
-      "PASS: native app, verified WSS, encrypted token, close to background, pause/resume, stop, saved reconnect; live settings and deferred work directory for source builds.",
+      "PASS: native app, verified WSS, encrypted token, close to background, pause/resume, stop, saved reconnect, live settings, deferred work directory, cancel of a change that survived a restart for source builds.",
     );
   } finally {
     if (application) await application.close().catch(() => {});

@@ -1,6 +1,7 @@
 package dispatcher
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -27,6 +28,62 @@ func TestMaintenanceBlocksOffer(t *testing.T) {
 		t.Fatal(e)
 	}
 	offer(t, s, p, session)
+}
+
+func TestAdminUpdatePrepareWaitsForRunningJobAndStaysIdempotent(t *testing.T) {
+	srv, s := adminServer(t)
+	site := testSite(t, s, 1)
+	p, session := testDevice(t, s)
+	submit(t, s, site)
+	o := offer(t, s, p, session)
+	if _, e := s.Accept(testContext, p, session, o.Fence, UUID()); e != nil {
+		t.Fatal(e)
+	}
+	owner, sess := login(t, srv, "owner", "owner-password-1")
+	csrf := sess["csrfToken"].(string)
+	for i := 0; i < 2; i++ {
+		resp := adminDo(t, owner, "POST", srv.URL+"/api/v2/admin/update-prepare", csrf, map[string]any{})
+		if resp.StatusCode != 200 {
+			t.Fatalf("prepare %d: %d", i, resp.StatusCode)
+		}
+		var prepared struct {
+			Ops OpsStatus `json:"ops"`
+		}
+		if e := json.NewDecoder(resp.Body).Decode(&prepared); e != nil {
+			t.Fatal(e)
+		}
+		resp.Body.Close()
+		if prepared.Ops.UpdatePreparation != "waiting" || prepared.Ops.UpdateReady {
+			t.Fatalf("repeated prepare must stay waiting: %+v", prepared.Ops)
+		}
+	}
+	if e := s.AdvanceUpdatePreparation(testContext); e != nil {
+		t.Fatal(e)
+	}
+	st, e := s.OpsStatus(testContext)
+	if e != nil || st.UpdatePreparation != "waiting" || len(st.Backups) != 0 {
+		t.Fatalf("running job must delay the backup: %+v %v", st, e)
+	}
+	if e := s.Fail(testContext, p, session, o.Fence, APIError{Code: "TEST_FINISHED", Message: "done", Permanent: true}); e != nil {
+		t.Fatal(e)
+	}
+	for i := 0; i < 2; i++ {
+		if e := s.AdvanceUpdatePreparation(testContext); e != nil {
+			t.Fatal(e)
+		}
+	}
+	resp := adminDo(t, owner, "GET", srv.URL+"/api/v2/admin/ops", "", nil)
+	if resp.StatusCode != 200 {
+		t.Fatal(resp.Status)
+	}
+	var live OpsStatus
+	if e := json.NewDecoder(resp.Body).Decode(&live); e != nil {
+		t.Fatal(e)
+	}
+	resp.Body.Close()
+	if !live.UpdateReady || !live.Maintenance || len(live.Backups) != 1 {
+		t.Fatalf("expected one ready backup after completion: %+v", live)
+	}
 }
 
 func TestOperatorCannotSnapshot(t *testing.T) {
