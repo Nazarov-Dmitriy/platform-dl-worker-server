@@ -3,6 +3,9 @@
 Готовое приложение Windows: `releases/windows/win-unpacked/Worker Processor.exe` от корня проекта.
 [Единое место готовых сборок](../../releases/README.md). Сборки macOS/Linux создаются на соответствующей ОС.
 
+macOS для личного использования не требует Apple Developer Program: сборка на Mac
+подписывается ad-hoc автоматически и запускается локально (раздел «macOS: сборка и запуск»).
+
 
 Обновлено: 2026-10-13. Сервис проверен на Windows/Linux; установка автозапуска
 на свежих ОС и реальный Mac требуют приёмки.
@@ -52,3 +55,39 @@ EnvironmentFile с правами 600. Для работы после выход
 Подтверждённые параметры панели переживают перезапуск.
 
 [Модели и настоящая проверка](processor-models.md).
+
+## macOS: сборка и запуск
+
+Пошагово выполняются на Mac (Apple Silicon, macOS 13+). Node.js 22 и Homebrew нужны
+только для сборки и первой установки зависимостей.
+
+1. В `processor/` выполнить `npm ci` и `npm run desktop:dist`. Сборка идёт с ad-hoc
+   подписью (`mac.identity: "-"`, `hardenedRuntime: false`, `timestamp: none`, без
+   нотарификации): сертификат Apple Developer на этом шаге не нужен. Результат —
+   `releases/macos/` (`.dmg`, `mac-arm64/Worker Processor.app`).
+2. Запуск без установки: открыть `releases/macos/mac-arm64/Worker Processor.app`
+   напрямую. Папку `.app` не разбирать; переносить целиком.
+3. Установка из `.dmg`: перетащить Worker Processor в «Программы» и открыть. Если
+   macOS пишет, что разработчик не подтверждён, разрешить один раз:
+   правой кнопкой → «Открыть» → «Открыть», либо
+   `xattr -dr com.apple.quarantine "/Applications/Worker Processor.app"`.
+
+Ad-hoc подпись действует локально и не подтверждает приложение для других
+пользователей: на чужом Mac скачанный `.dmg` потребует того же разрешения.
+Для раздачи без предупреждений нужен Developer ID и нотарификация: сертификат
+устанавливается в связку ключей Mac, а сборка запускается с `MAC_SIGN=developer`
+(если в связке есть `Developer ID Application`) и переменными `APPLE_ID`,
+`APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID`. Скрипт `processor/scripts/release.mjs`
+сам это определяет и не подставляет ad-hoc, когда сертификат доступен.
+
+Обновление сборки: закрыть Worker через «Выйти», пересобрать, заменить `.app`
+целиком; настройки и токен остаются в `~/Library/Application Support/Worker Processor`.
+Первый запуск без подписи после скачивания новой сборки снова потребует разрешения.
+
+Проверка подписи после сборки: `codesign --verify --deep --strict --verbose=2
+"releases/macos/mac-arm64/Worker Processor.app"` и
+`codesign -dv --verbose=4` показывают `Signature=adhoc`.
+
+Если подпись не нужна вообще, на Mac можно работать из исходников без упаковки:
+`npm ci`, `npm run build`, `npm run desktop`. Этот запуск не касается Gatekeeper.
+Собрать `.dmg` можно только на Mac; на Windows macOS-цель недоступна.

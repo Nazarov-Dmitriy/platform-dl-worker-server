@@ -3,7 +3,7 @@
 Все готовые сборки находятся только в корневой папке `releases/`.
 
 - Windows: `windows/win-unpacked/Worker Processor.exe` — постоянный путь запуска без установки. Установщик `.exe` после `desktop:dist` лежит в `windows/`.
-- macOS: готовый `.dmg` после сборки на Mac лежит в `macos/`.
+- macOS: готовый `.dmg` после сборки на Mac лежит в `macos/`. Сборка подписывается ad-hoc и запускается локально без Apple Developer Program.
 - Linux: готовый `.AppImage` после сборки на Linux лежит в `linux/`.
 - Пакет диспетчера для Linux: `linux/server/` (это сервер, а не приложение рабочего компьютера).
 
