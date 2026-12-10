@@ -129,6 +129,10 @@
           <p id="ciDiskStatus" role="alert"></p>
           <button id="ciRetarget" class="ci-retarget primary" type="button" hidden>Обновить путь</button>
         </div>
+        <div id="ciMaintenance" class="ci-disk" hidden>
+          <p id="ciMaintenanceStatus" role="status"></p>
+          <button id="ciMaintenanceSetup" type="button" hidden>Настроить сжатие (нужен администратор)</button>
+        </div>
         <div class="actions">
           <button id="ciAdd" type="button">Добавить репозиторий</button>
         </div>
@@ -176,6 +180,7 @@
               <button class="ci-save primary" type="button">Сохранить</button>
               <button class="ci-start" type="button">Запустить сборки</button>
               <button class="ci-stop" type="button">Остановить сборки</button>
+              <button class="ci-clean" type="button">Почистить диск сейчас</button>
               <button class="ci-remove" type="button">Удалить</button>
             </div>
           </div>

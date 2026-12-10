@@ -2,7 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
 const { PassThrough } = require("node:stream");
-const { CiRunner, validateCiSettings, command, releasePackage, parseRunnerActivity, CHECK, INSTALL, REGISTER, RUN, STEP, STOP } = require("../desktop/ci-runner.cjs");
+const { CiRunner, validateCiSettings, command, releasePackage, parseRunnerActivity, CHECK, INSTALL, REGISTER, RUN, STEP, STOP, STOP_IF_IDLE, PRUNE } = require("../desktop/ci-runner.cjs");
 const input = { repository: "owner/repo", distribution: "Ubuntu", directory: "/home/worker/runner folder", name: "worker-build", enabled: false };
 const ready = { code: 0, output: "registered\nrepository:https://github.com/owner/repo\ninstalled\n" };
 function fakeChild() {
@@ -145,8 +145,85 @@ test("runner activity keeps only the current job and step name", () => {
 test("shell scripts have valid Bash syntax", () => {
   const { spawnSync } = require("node:child_process");
   const bash = process.platform === "win32" ? "C:\\Program Files\\Git\\bin\\bash.exe" : "/bin/bash";
-  for (const script of [CHECK, INSTALL, REGISTER, RUN, STEP, STOP]) {
+  for (const script of [CHECK, INSTALL, REGISTER, RUN, STEP, STOP, STOP_IF_IDLE, PRUNE]) {
     const result = spawnSync(bash, ["-n"], { input: script, encoding: "utf8", windowsHide: true });
     assert.equal(result.status, 0, result.stderr || result.error?.message);
   }
+});
+
+function maintenanceStub({ configured = true } = {}) {
+  const calls = [];
+  return {
+    calls,
+    async status() { calls.push("status"); return { supported: true, configured }; },
+    async compact() { calls.push("compact"); return { message: "Диск ext4.vhdx сжат." }; },
+  };
+}
+test("maintenance compacts after a completed job and then restarts the runner", async () => {
+  const children = [];
+  let nonReadyChecks = 0;
+  const maintenance = maintenanceStub();
+  const runner = new CiRunner({
+    platform: "win32",
+    diskMaintenance: maintenance,
+    run: async spec => {
+      if (spec.args.includes(CHECK)) return ready;
+      if (spec.args.includes(STOP_IF_IDLE)) return { code: 0, output: "" };
+      if (spec.args.includes(PRUNE)) return { code: 0, output: "Total reclaimed space: 12.5GB" };
+      return { code: 0, output: "" };
+    },
+    spawnProcess: () => { const child = fakeChild(); children.push(child); return child; },
+  });
+  await runner.start(input);
+  children[0].stdout.write("Listening for Jobs\n");
+  children[0].stdout.write("Running job: push-image\n");
+  assert.equal(runner.state.busy, true);
+  children[0].stdout.write("Job push-image completed with result: Succeeded\n");
+  // The completion boundary schedules maintenance; give the microtasks a tick to run.
+  for (let i = 0; i < 20 && runner.state.phase !== "maintenance"; i++) await new Promise(resolve => setTimeout(resolve, 2));
+  assert.equal(runner.state.phase, "maintenance");
+  // STOP_IF_IDLE returned 0, and the harness now waits for the launcher to close.
+  children[0].emit("close", 0);
+  for (let i = 0; i < 20 && !maintenance.calls.includes("compact"); i++) await new Promise(resolve => setTimeout(resolve, 2));
+  assert.deepEqual(maintenance.calls, ["status", "compact"]);
+  // After compacting, a fresh runner is spawned again.
+  for (let i = 0; i < 20 && children.length < 2; i++) await new Promise(resolve => setTimeout(resolve, 2));
+  assert.equal(children.length, 2);
+});
+
+test("maintenance defers when a new job arrived during the pause and never compacts", async () => {
+  const maintenance = maintenanceStub();
+  const children = [];
+  const runner = new CiRunner({
+    platform: "win32",
+    diskMaintenance: maintenance,
+    run: async spec => {
+      if (spec.args.includes(CHECK)) return ready;
+      if (spec.args.includes(STOP_IF_IDLE)) return { code: 72, output: "" };
+      return { code: 0, output: "" };
+    },
+    spawnProcess: () => { const child = fakeChild(); children.push(child); return child; },
+  });
+  await runner.start(input);
+  children[0].stdout.write("Listening for Jobs\n");
+  children[0].stdout.write("Job pushed completed with result: Succeeded\n");
+  for (let i = 0; i < 20 && runner.state.phase !== "maintenance"; i++) await new Promise(resolve => setTimeout(resolve, 2));
+  // STOP_IF_IDLE reports a job just started: maintenance goes back to idle.
+  for (let i = 0; i < 20 && runner.state.phase !== "idle"; i++) await new Promise(resolve => setTimeout(resolve, 2));
+  assert.equal(runner.state.phase, "idle");
+  assert.equal(runner.state.connected, true);
+  assert.deepEqual(maintenance.calls, ["status"]);
+});
+
+test("maintenance refuses to interrupt a running job and flags a missing one-time setup", async () => {
+  let busy = false;
+  const maintenance = maintenanceStub({ configured: false });
+  const runner = new CiRunner({ platform: "win32", diskMaintenance: maintenance, run: async () => ready, spawnProcess: () => fakeChild() });
+  await runner.start(input);
+  runner.update({ phase: "busy", connected: true, busy: true, job: "deploy" });
+  busy = true;
+  await assert.rejects(runner.clean(), /deploy.*выполняется/);
+  busy = false;
+  runner.update({ phase: "idle", connected: true, busy: false });
+  await assert.rejects(runner.clean(), error => error.needsSetup === true && /администратора/.test(error.message));
 });

@@ -816,7 +816,7 @@ function ciEntryInput(root) {
   return result;
 }
 function ciPhase(status) {
-  return ["idle", "busy", "error", "connecting", "stopped"].includes(status?.phase) ? status.phase : "stopped";
+  return ["idle", "busy", "error", "connecting", "stopped", "maintenance"].includes(status?.phase) ? status.phase : "stopped";
 }
 function ciEntryTitle(root) {
   return root.querySelector('[name="name"]').value || root.querySelector('[name="repository"]').value || "Новый репозиторий";
@@ -825,24 +825,25 @@ function ciEntryDraw(root, status) {
   const phase = ciPhase(status);
   root.querySelector(".ci-dot").setAttribute("data-phase", phase);
   root.querySelector(".ci-entry-title").textContent = ciEntryTitle(root);
-  root.querySelector(".ci-entry-status").textContent = status?.message || ({ stopped: "Сборки остановлены.", connecting: "Подключение к GitHub…", idle: "Готов принимать сборки.", busy: "Выполняется сборка.", error: "Ошибка runner." })[phase] || "Состояние неизвестно.";
+  root.querySelector(".ci-entry-status").textContent = status?.message || ({ stopped: "Сборки остановлены.", connecting: "Подключение к GitHub…", idle: "Готов принимать сборки.", busy: "Выполняется сборка.", maintenance: "Обслуживание диска сборок…", error: "Ошибка runner." })[phase] || "Состояние неизвестно.";
 }
 function ciRepoLine(repo) {
   const phase = ciPhase(repo.status);
   const status = repo.status || {};
   const name = repo.repository || repo.name || "Репозиторий";
   if (phase === "busy") return { phase, name, text: status.step || status.job || "Идёт сборка" };
-  const text = { idle: "Ждёт задание", connecting: "Подключение", stopped: "Не запущен", error: status.message || "Ошибка" }[phase] || "Не запущен";
+  const text = { idle: "Ждёт задание", connecting: "Подключение", stopped: "Не запущен", maintenance: status.message || "Обслуживание диска", error: status.message || "Ошибка" }[phase] || "Не запущен";
   return { phase, name, text };
 }
 function ciDrawDashboard() {
   const phases = ciRepos.map(repo => ciPhase(repo.status));
   let phase = "stopped";
   if (phases.includes("busy")) phase = "busy";
+  else if (phases.includes("maintenance")) phase = "maintenance";
   else if (phases.includes("error")) phase = "error";
   else if (phases.includes("connecting")) phase = "connecting";
   else if (phases.includes("idle")) phase = "idle";
-  const label = { idle: "Ждут задания", busy: "Идёт сборка", error: "Ошибка", connecting: "Подключение", stopped: "Не запущены" }[phase];
+  const label = { idle: "Ждут задания", busy: "Идёт сборка", maintenance: "Обслуживание диска", error: "Ошибка", connecting: "Подключение", stopped: "Не запущены" }[phase];
   paintDot("chipCi", phase);
   paintDot("dashCiDot", phase);
   const busyNames = ciRepos.filter(repo => ciPhase(repo.status) === "busy").map(repo => repo.repository || repo.name);
@@ -986,6 +987,26 @@ async function ciRefreshDisk() {
   const first = ciRepos[0] && ciRootFor(ciRepos[0].id) ? ciEntryInput(ciRootFor(ciRepos[0].id)) : ciRepos[0];
   ciPaintDisk(await window.processor.ciDisk({ distribution: first?.distribution || "Worker-CI" }));
 }
+async function ciRefreshMaintenance() {
+  const first = ciRepos[0] && ciRootFor(ciRepos[0].id) ? ciEntryInput(ciRootFor(ciRepos[0].id)) : ciRepos[0];
+  if (!first?.id) return;
+  try {
+    const status = await window.processor.ciMaintenanceStatus(first.id);
+    ciPaintMaintenance(status);
+  } catch (error) {
+    $("ciMaintenance").hidden = true;
+  }
+}
+function ciPaintMaintenance(status) {
+  if (!status?.supported) { $("ciMaintenance").hidden = true; return; }
+  $("ciMaintenance").hidden = false;
+  const needsSetup = Boolean(status.needsSetup);
+  $("ciMaintenanceSetup").hidden = !needsSetup;
+  $("ciMaintenanceSetup").disabled = needsSetup ? ciBusy : false;
+  $("ciMaintenanceStatus").textContent = needsSetup
+    ? "Сжатие диска ещё не настроено. Настройте один раз — дальше оно будет выполняться после каждой сборки."
+    : (status.message || "Сжатие диска настроено и выполняется после сборок.");
+}
 // A status push can be missed while the page is still loading: pull the live state as well,
 // otherwise running builds keep showing as stopped.
 async function ciSync() {
@@ -1011,6 +1032,7 @@ async function ciSync() {
 $("ciTab").onclick = () => {
   void ciSync().catch(() => {});
   void ciRefreshDisk().catch(() => {});
+  void ciRefreshMaintenance().catch(() => {});
   form.hidden = true;
   processingForm.hidden = true;
   $("startupCard").hidden = true;
@@ -1028,6 +1050,15 @@ function ciRetargetNow() {
   });
 }
 $("ciRetarget").onclick = () => ciRetargetNow();
+$("ciMaintenanceSetup").onclick = () => {
+  const first = ciRepos[0] && ciRootFor(ciRepos[0].id) ? ciEntryInput(ciRootFor(ciRepos[0].id)) : ciRepos[0];
+  if (!first?.id) return;
+  ciAction(ciNotice, async () => {
+    const status = await window.processor.ciMaintenanceSetup(first.id);
+    ciPaintMaintenance(status);
+    ciNotice.textContent = status.message || "Сжатие диска настроено.";
+  });
+};
 $("ciAdd").onclick = () => {
   const id = "repo-" + Math.random().toString(36).slice(2, 8);
   ciRepos.push({ id, repository: "", distribution: "Worker-CI", directory: "", name: "", enabled: true, status: { phase: "stopped", connected: false, busy: false } });
@@ -1059,6 +1090,11 @@ ciList.addEventListener("click", event => {
   });
   if (btn.classList.contains("ci-start")) return ciAction(ciNotice, async () => { await window.processor.ciStart(id); });
   if (btn.classList.contains("ci-stop")) return ciAction(ciNotice, async () => { await window.processor.ciStop(id); });
+  if (btn.classList.contains("ci-clean")) return ciAction(notice, async () => {
+    await window.processor.ciClean(id);
+    notice.textContent = "Диск сборок сжат, сборки перезапущены.";
+    void ciRefreshMaintenance().catch(() => {});
+  });
   if (btn.classList.contains("ci-remove")) {
     if (ciBusy) return;
     ciRepos = ciRepos.filter(item => item.id !== id);

@@ -171,6 +171,32 @@ flock -n .worker-ci.lock -c true && exit 64
 kill -TERM -- "-$pid"
 `;
 
+// Like STOP but refuses to kill a job that is currently running: it reads the
+// latest runner event line and bails out (exit 72) if a job just started.
+const STOP_IF_IDLE = `set -eu
+cd -- "$1"
+test -f .worker-ci.pid || exit 70
+pid=$(cat .worker-ci.pid)
+case "$pid" in ''|*[!0-9]*) exit 70;; esac
+test "$pid" -gt 1 || exit 70
+test "$(readlink -f "/proc/$pid/cwd")" = "$(pwd -P)" || exit 70
+flock -n .worker-ci.lock -c true && exit 70
+diag=$1/_diag
+runner=$(ls -1t "$diag"/Runner_*.log 2>/dev/null | head -1 || true)
+if test -n "$runner"; then
+  last=$(grep -E 'Running job: |Job .+ completed with result: ' "$runner" | tail -1 || true)
+  case "$last" in
+    'Running job:'*) exit 72 ;;
+  esac
+fi
+kill -TERM -- "-$pid"
+`;
+
+const PRUNE = `set -eu
+out=$(docker builder prune --all --force 2>&1 || true)
+printf '%s\\n' "$out" | tail -1
+`;
+
 async function releasePackage(fetcher = fetch) {
   const response = await fetcher("https://api.github.com/repos/actions/runner/releases/latest", {
     headers: { Accept: "application/vnd.github+json", "User-Agent": "Worker-Processor-CI" }, signal: AbortSignal.timeout(20000),
@@ -189,9 +215,10 @@ async function releasePackage(fetcher = fetch) {
 }
 
 class CiRunner extends EventEmitter {
-  constructor({ platform = process.platform, run = execute, spawnProcess = spawn, fetcher = fetch, inspectDisk = inspectWslDisk } = {}) {
+  constructor({ platform = process.platform, run = execute, spawnProcess = spawn, fetcher = fetch, inspectDisk = inspectWslDisk, diskMaintenance = null, maxUptimeMinutes = 90, now = Date.now } = {}) {
     super();
-    Object.assign(this, { platform, run, spawnProcess, fetcher, inspectDisk, child: null, operation: false, stopping: false, state: { phase: "stopped", connected: false, busy: false } });
+    Object.assign(this, { platform, run, spawnProcess, fetcher, inspectDisk, maintenance: diskMaintenance, maxUptimeMinutes, now, child: null, operation: false, stopping: false, sinceMaintenance: 0, state: { phase: "stopped", connected: false, busy: false } });
+    this.sinceMaintenance = this.now();
   }
   update(values) { Object.assign(this.state, values); this.emit("status", { ...this.state }); return { ...this.state }; }
   async exclusive(callback) {
@@ -247,7 +274,9 @@ class CiRunner extends EventEmitter {
     });
   }
   async start(input) {
-    return this.exclusive(async () => {
+    return this.exclusive(() => this._start(input));
+  }
+  async _start(input) {
       if (this.child) return { ...this.state };
       const settings = this.settings(input);
       const ready = await this.check(settings);
@@ -271,7 +300,10 @@ class CiRunner extends EventEmitter {
             const job = line.slice(line.indexOf("Running job:") + "Running job:".length).trim();
             this.update({ phase: "busy", connected: true, busy: true, job, message: job ? "Сборка: " + job : "Выполняется сборка GitHub." });
           }
-          else if (/Job .* completed/.test(line)) this.update({ phase: "idle", connected: true, busy: false, job: "", message: "Сборка завершена. Ожидаем следующую." });
+          else if (/Job .* completed/.test(line)) {
+            this.update({ phase: "idle", connected: true, busy: false, job: "", message: "Сборка завершена. Ожидаем следующую." });
+            void this.maybeMaintain(true);
+          }
           else if (/Retrying until reconnected|Failed to connect|Error connecting/.test(line)) this.update({ phase: "connecting", connected: false, message: "Связь с GitHub потеряна. Переподключаемся…" });
         }
       };
@@ -285,6 +317,8 @@ class CiRunner extends EventEmitter {
         if (code === 73) {
           this.watch();
           this.update({ phase: "idle", connected: true, busy: false, message: "Runner уже запущен и принимает сборки." });
+        } else if (this.state.maintaining) {
+          // A maintenance transition is driving the phase; leave it alone.
         } else if (code === 0 && !this.stopping) {
           // RUN_PROCESS detaches through setsid, so the launcher exits 0 while the
           // listener keeps running. Ask Linux what actually happened before reporting.
@@ -295,13 +329,12 @@ class CiRunner extends EventEmitter {
         }
       });
       return { ...this.state };
-    });
   }
   async confirm() {
     if (!this.activeSettings) return;
     try {
       const state = await this.check(this.activeSettings);
-      if (this.child || this.stopping) return;
+      if (this.child || this.stopping || this.state.maintaining) return;
       if (state.running) {
         this.watch();
         this.update({ phase: this.state.busy ? "busy" : "idle", connected: true, message: this.state.busy ? this.state.message : "Готов принимать сборки GitHub." });
@@ -342,6 +375,106 @@ class CiRunner extends EventEmitter {
       return this.update({ phase: "stopped", connected: false, busy: false, message: "Сборки остановлены." });
     });
   }
+
+  // compactPolicy = "always": compact after every completed job (callers pass
+  // force=true at the completion boundary). The maxUptimeMinutes safety net
+  // forces a pause at the next idle tick even if a completion was never seen.
+  // The cycle never interrupts a running job.
+  async maybeMaintain(force = false) {
+    if (!this.maintenance || this.state.maintaining) return;
+    if (this.state.phase !== "idle" || !this.state.connected || !this.activeSettings) return;
+    const overdue = (this.now() - this.sinceMaintenance) >= this.maxUptimeMinutes * 60000;
+    if (!force && !overdue) return;
+    await this.clean().catch(() => {});
+  }
+
+  async startAfterMaintenance(settings) {
+    // After compact the distro is terminated (cold): WSL restarts it on demand,
+    // but Docker may need a moment. Retry the start a few times before giving up.
+    for (let attempt = 1; ; attempt++) {
+      try { return await this._start(settings); }
+      catch (error) {
+        if (attempt >= 20) {
+          this.update({ phase: "error", connected: false, busy: false, message: error.message });
+          return { ...this.state };
+        }
+        this.update({ phase: "connecting", connected: false, busy: false, message: "Перезапуск runner после обслуживания…" });
+        await new Promise(resolve => setTimeout(resolve, 5000));
+      }
+    }
+  }
+
+  async haltForMaintenance(settings) {
+    const child = this.child;
+    this.stopping = true;
+    try {
+      const result = await this.run(command(settings, STOP_IF_IDLE, [], this.platform), { timeout: 30000 });
+      if (result.code === 72) {
+        const error = Error("Пока обслуживание готовилось, пришла новая сборка. Обслуживание отложено.");
+        error.deferred = true;
+        throw error;
+      }
+      // Non-zero here means the pid file is missing / runner already stopped.
+      if (child && this.child) {
+        await new Promise(resolve => { const timer = setTimeout(resolve, 15000); this.child.once("close", () => { clearTimeout(timer); resolve(); }); });
+        if (this.child) throw Error("Runner ещё завершает работу. Повторите обслуживание позже.");
+      }
+    } finally { this.stopping = false; }
+  }
+
+  async maintenanceCycle(input = null) {
+    return this.exclusive(async () => {
+      if (this.state.busy) {
+        const job = this.state.job || this.state.step;
+        throw Error(job
+          ? "Сборка «" + job + "» ещё выполняется. Обслуживание отложено."
+          : "Сборка ещё выполняется. Обслуживание отложено.");
+      }
+      if (!this.maintenance) return { ...this.state, message: "Сжатие диска доступно только на Windows WSL." };
+      const settings = this.activeSettings || this.settings(input);
+      if (!settings) throw Error("Сначала настройте репозиторий сборок.");
+      const status = await this.maintenance.status(settings.distribution);
+      if (!status.supported) throw Error(status.message || "Сжатие диска доступно только на Windows WSL.");
+      if (!status.configured) {
+        const error = Error("Сначала один раз настройте сжатие диска от имени администратора.");
+        error.needsSetup = true;
+        throw error;
+      }
+      this.state.maintaining = true;
+      this.clearWatch();
+      try {
+        this.update({ phase: "maintenance", connected: false, busy: false, step: "", message: "Останавливаем runner для обслуживания диска…" });
+        try {
+          await this.haltForMaintenance(settings);
+        } catch (error) {
+          if (error.deferred) {
+            this.state.maintaining = false;
+            this.update({ phase: "idle", connected: true, busy: false, message: error.message });
+            this.watch();
+            return { ...this.state };
+          }
+          throw error;
+        }
+        this.update({ message: "Очищаем кэш BuildKit…" });
+        await this.run(command(settings, PRUNE, [], this.platform), { timeout: 120000 });
+        this.update({ message: "Сжимаем диск сборок…" });
+        const compacted = await this.maintenance.compact(settings.distribution);
+        this.sinceMaintenance = this.now();
+        this.update({ phase: "connecting", connected: false, busy: false, message: compacted.message || "Диск сжат. Перезапускаем runner…" });
+      } catch (error) {
+        this.state.maintaining = false;
+        await this.startAfterMaintenance(settings);
+        this.update({ message: (error.message || "Ошибка обслуживания диска.") + (this.state.phase !== "connecting" && this.state.phase !== "idle" && this.state.phase !== "busy" ? " Runner не перезапущен." : "") });
+        return { ...this.state };
+      }
+      this.state.maintaining = false;
+      return this.startAfterMaintenance(settings);
+    });
+  }
+  async clean(input) {
+    return this.maintenanceCycle(input);
+  }
+
   clearWatch() {
     if (this.watchTimer) clearInterval(this.watchTimer);
     this.watchTimer = null;
@@ -354,7 +487,14 @@ class CiRunner extends EventEmitter {
         if (!result || result.code !== 0 || !["idle", "busy"].includes(this.state.phase)) return;
         const activity = parseRunnerActivity(result.output);
         if (activity.mode === "busy") this.update({ phase: "busy", connected: true, busy: true, job: activity.job, step: activity.step, message: activityMessage(activity) });
-        else if (activity.completed && this.state.phase === "busy") this.update({ phase: "idle", connected: true, busy: false, job: "", step: "", message: "Сборка завершена. Ожидаем следующую." });
+        else if (activity.completed && this.state.phase === "busy") {
+          this.update({ phase: "idle", connected: true, busy: false, job: "", step: "", message: "Сборка завершена. Ожидаем следующую." });
+          void this.maybeMaintain(true);
+        } else if (activity.mode === "idle") {
+          // Safety net: enforce the max-uptime pause even when a completion
+          // boundary was never observed in the logs.
+          void this.maybeMaintain(false);
+        }
       }).catch(() => {});
     };
     this.watchTimer = setInterval(tick, 3000);
@@ -363,4 +503,4 @@ class CiRunner extends EventEmitter {
     if (typeof first.unref === "function") first.unref();
   }
 }
-module.exports = { CiRunner, validateCiSettings, command, releasePackage, parseRunnerActivity, CHECK, INSTALL, REGISTER, RUN, RUN_PROCESS, STEP, STOP };
+module.exports = { CiRunner, validateCiSettings, command, releasePackage, parseRunnerActivity, CHECK, INSTALL, REGISTER, RUN, RUN_PROCESS, STEP, STOP, STOP_IF_IDLE, PRUNE };

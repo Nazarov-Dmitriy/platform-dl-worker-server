@@ -157,5 +157,6 @@ module.exports = {
   inspectWslDisk,
   retargetWslDisk,
   validateWindowsDiskFolder,
+  terminateDistro,
   defaultRoots,
 };

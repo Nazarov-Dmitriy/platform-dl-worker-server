@@ -14,6 +14,9 @@ contextBridge.exposeInMainWorld("processor", {
   ciRegister: (entry, token) => invoke("processor:ci-register", entry, token),
   ciStart: id => invoke("processor:ci-start", id),
   ciStop: id => invoke("processor:ci-stop", id),
+  ciClean: id => invoke("processor:ci-clean", id),
+  ciMaintenanceStatus: id => invoke("processor:ci-maintenance-status", id),
+  ciMaintenanceSetup: id => invoke("processor:ci-maintenance-setup", id),
   onCiStatus: callback => {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on("processor:ci-status", listener);

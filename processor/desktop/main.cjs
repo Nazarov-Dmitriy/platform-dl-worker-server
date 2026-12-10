@@ -43,11 +43,13 @@ const {
 } = require("./readiness.cjs");
 const { CiRunner, validateCiSettings } = require("./ci-runner.cjs");
 const { inspectWslDisk, retargetWslDisk } = require("./ci-wsl.cjs");
+const { createDiskMaintenance } = require("./ci-maintenance.cjs");
 let ciRepos = [{ id: "worker-build", repository: "Nazarov-Dmitriy/dream-breasts-server", distribution: "Worker-CI", directory: "/home/worker/worker-ci-runner", name: "worker-build", enabled: true }];
 const ciRunners = new Map();
+const diskMaintenance = createDiskMaintenance();
 function ciRunnerFor(id) {
   if (!ciRunners.has(id)) {
-    const runner = new CiRunner();
+    const runner = new CiRunner({ diskMaintenance });
     runner.on("status", status => {
       if (window && !window.isDestroyed()) window.webContents.send("processor:ci-status", { key: id, status });
     });
@@ -945,6 +947,22 @@ else {
       return ciRunnerFor(id).start(entry);
     });
     handle("processor:ci-stop", id => ciRunnerFor(id).stop());
+    handle("processor:ci-clean", async id => {
+      const entry = ciRepos.find(item => item.id === id);
+      if (!entry) throw Error("Репозиторий не найден.");
+      const result = await ciRunnerFor(id).clean(entry);
+      return { result, status: ciRunnerFor(id).state };
+    });
+    handle("processor:ci-maintenance-status", async id => {
+      const entry = ciRepos.find(item => item.id === id);
+      if (!entry) throw Error("Репозиторий не найден.");
+      return diskMaintenance.status(entry.distribution);
+    });
+    handle("processor:ci-maintenance-setup", async id => {
+      const entry = ciRepos.find(item => item.id === id);
+      if (!entry) throw Error("Репозиторий не найден.");
+      return diskMaintenance.setup(entry.distribution);
+    });
     handle("processor:launch", (input) => {
       ensureConfigAvailable();
       launch = validateLaunch({ ...launch, ...input });
