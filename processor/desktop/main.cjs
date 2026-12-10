@@ -24,7 +24,7 @@ const {
   rmSync,
   mkdtempSync,
 } = require("node:fs");
-const { join } = require("node:path");
+const { join, delimiter } = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { pipeline } = require("node:stream/promises");
 const https = require("node:https");
@@ -33,6 +33,8 @@ const generationEngine = require("./generation-engine.cjs");
 const { availableParallelism, tmpdir } = require("node:os");
 const { validateSettings } = require("./settings.cjs");
 const { createLoginController, NAME } = require("./login.cjs");
+const { legacyLaunchAgent } = require("./macos-login.cjs");
+const homebrewBins = ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin"];
 const {
   videoReadiness,
   speechReadiness,
@@ -105,7 +107,7 @@ app.setName("Worker Processor");
 if (process.platform === "win32")
   app.setAppUserModelId("ru.difat.workerprocessor");
 const loginController = createLoginController(app);
-const backgroundLaunch = process.argv.includes("--background");
+let backgroundLaunch = process.argv.includes("--background");
 let window,
   tray,
   child,
@@ -257,6 +259,8 @@ function emit(values) {
 function autostartState() {
   return {
     ...loginController.state(),
+    platform: process.platform,
+    legacyAgent: process.platform === "darwin" ? legacyLaunchAgent() : undefined,
     configured:
       existsSync(join(directory, "config.json")) &&
       existsSync(join(directory, "credential.bin")),
@@ -294,6 +298,14 @@ function restoreDesktopAutostart() {
 function setDesktopAutostart(enabled) {
   if (enabled && !autostartState().configured)
     throw Error("Сначала сохраните подключение к серверу.");
+  // Two processors on one device token would compete for the same jobs.
+  const legacy = process.platform === "darwin" ? legacyLaunchAgent() : undefined;
+  if (enabled && legacy?.installed)
+    throw Error(
+      "Сначала удалите автозапуск терминального обработчика: launchctl bootout gui/" +
+        (typeof process.getuid === "function" ? process.getuid() : "$(id -u)") +
+        "/" + legacy.label + ".",
+    );
   const actual = loginController.set(enabled);
   saveAutostartPreference();
   emit({ autostart: autostartState() });
@@ -338,12 +350,23 @@ function currentWhisperCpp() {
   }
   return undefined;
 }
+function currentFfmpeg() {
+  if (typeof saved.ffmpeg === "string" && saved.ffmpeg) return saved.ffmpeg;
+  const configPath = join(directory, "config.json");
+  if (existsSync(configPath)) {
+    try {
+      const config = JSON.parse(readFileSync(configPath, "utf8"));
+      if (typeof config.ffmpeg === "string" && config.ffmpeg) return config.ffmpeg;
+    } catch {}
+  }
+  return "ffmpeg";
+}
 function checkReadiness(capability) {
   if (capability !== "video" && capability !== "speech" && capability !== "generation")
     throw Error("Неизвестная проверка готовности.");
   const result =
     capability === "generation" ? generationEngine.readiness(saved) : capability === "video"
-      ? videoReadiness()
+      ? videoReadiness(currentFfmpeg())
       : speechReadiness(currentWhisperCpp());
   const entry = { ...result, checkedAt: Date.now() };
   if (capability === "speech" && saved.whisperBuild)
@@ -352,8 +375,13 @@ function checkReadiness(capability) {
   atomic("settings.json", JSON.stringify(saved, null, 2));
   return { capability, ...entry };
 }
-function refreshWindowsPath() {
-  if (process.platform !== "win32") return;
+function refreshToolPath() {
+  if (process.platform !== "win32") {
+    const parts = new Set((process.env.PATH || "").split(delimiter).filter(Boolean));
+    for (const bin of homebrewBins) parts.add(bin);
+    process.env.PATH = [...parts].join(delimiter);
+    return;
+  }
   try {
     const raw = execFileSync(
       join(process.env.SystemRoot || String.raw`C:\Windows`, "System32", "reg.exe"),
@@ -392,9 +420,46 @@ function run(command, args, timeoutMs) {
     );
   });
 }
+function homebrewPrefix() {
+  if (process.platform !== "darwin") return undefined;
+  try {
+    const prefix = execFileSync("brew", ["--prefix"], {
+      encoding: "utf8",
+      timeout: 15000,
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    if (!prefix) return undefined;
+    const bin = join(prefix, "bin");
+    if (!(process.env.PATH || "").split(":").includes(bin))
+      process.env.PATH = bin + ":" + (process.env.PATH || "");
+    return prefix;
+  } catch {
+    return undefined;
+  }
+}
+function requireHomebrew() {
+  const prefix = homebrewPrefix();
+  if (!prefix)
+    throw Error(
+      "Не найден Homebrew. Установите его с brew.sh, затем повторите установку зависимостей.",
+    );
+  return prefix;
+}
 async function installVideo() {
+  if (process.platform === "darwin") {
+    // Homebrew is the only ready arm64 build of FFmpeg with VideoToolbox.
+    requireHomebrew();
+    await run("brew", ["install", "ffmpeg"], 60 * 60 * 1000);
+    const prefix = homebrewPrefix();
+    const ffmpeg = prefix ? join(prefix, "bin", "ffmpeg") : undefined;
+    if (!ffmpeg || !existsSync(ffmpeg))
+      throw Error("Homebrew установил FFmpeg, но исполняемый файл не найден.");
+    // Finder launches miss the shell PATH, so remember the exact binary.
+    saved.ffmpeg = ffmpeg;
+    return saveDependency("video", { ffmpeg, ffprobe: join(prefix, "bin", "ffprobe") });
+  }
   if (process.platform !== "win32")
-    throw Error("Установка зависимостей доступна только на Windows.");
+    throw Error("Установка зависимостей доступна только на Windows и macOS.");
   if (!commandAvailable("winget", ["--version"]))
     throw Error(
       "Не найден winget. Установите FFmpeg вручную: winget install Gyan.FFmpeg",
@@ -412,7 +477,7 @@ async function installVideo() {
     ],
     30 * 60 * 1000,
   );
-  refreshWindowsPath();
+  refreshToolPath();
   return checkReadiness("video");
 }
 async function installGeneration() {
@@ -493,9 +558,33 @@ function findWhisperCli(root) {
   }
   return undefined;
 }
+// Executable paths have to reach the processor config too, otherwise the child
+// keeps looking for the tools in PATH and fails on Finder launches.
+function saveDependency(capability, fields) {
+  atomic("settings.json", JSON.stringify(saved, null, 2));
+  const configPath = join(directory, "config.json");
+  if (existsSync(configPath)) {
+    const config = JSON.parse(readFileSync(configPath, "utf8"));
+    atomic("config.json", JSON.stringify({ ...config, ...fields }, null, 2));
+  }
+  return checkReadiness(capability);
+}
 async function installSpeech() {
+  if (process.platform === "darwin") {
+    // Homebrew's whisper-cpp is built with Metal on Apple Silicon; no CUDA
+    // variant exists for Mac, and the prebuilt release assets are Windows-only.
+    requireHomebrew();
+    await run("brew", ["install", "whisper-cpp"], 60 * 60 * 1000);
+    const prefix = homebrewPrefix();
+    const target = prefix ? join(prefix, "bin", "whisper-cli") : undefined;
+    if (!target || !existsSync(target))
+      throw Error("Homebrew установил whisper-cpp, но whisper-cli не найден.");
+    saved.whisperCpp = target;
+    saved.whisperBuild = "metal";
+    return saveDependency("speech", { whisperCpp: saved.whisperCpp });
+  }
   if (process.platform !== "win32")
-    throw Error("Установка зависимостей доступна только на Windows.");
+    throw Error("Установка зависимостей доступна только на Windows и macOS.");
   const gpu = detectGpu();
   const useCuda = gpu.cuda === true;
   const kind = useCuda ? "cuda" : "cpu";
@@ -535,16 +624,7 @@ async function installSpeech() {
   } finally {
     rmSync(staging, { recursive: true, force: true });
   }
-  atomic("settings.json", JSON.stringify(saved, null, 2));
-  const configPath = join(directory, "config.json");
-  if (existsSync(configPath)) {
-    const config = JSON.parse(readFileSync(configPath, "utf8"));
-    atomic(
-      "config.json",
-      JSON.stringify({ ...config, whisperCpp: saved.whisperCpp }, null, 2),
-    );
-  }
-  return checkReadiness("speech");
+  return saveDependency("speech", { whisperCpp: saved.whisperCpp });
 }
 async function stop() {
   if (!child) return;
@@ -735,6 +815,16 @@ else {
       } catch {}
     }
     try { launch = validateLaunch(saved.launch || {}); } catch { launch = { ...launchDefaults }; }
+    // A Finder launch has no shell PATH; Homebrew installs must still be found.
+    if (process.platform === "darwin") {
+      refreshToolPath();
+      // Electron knows the login launch only after `ready`; without this a Mac
+      // started at login would pop the window over the user's desktop.
+      if (!backgroundLaunch)
+        try {
+          backgroundLaunch = Boolean(app.getLoginItemSettings().wasOpenedAtLogin);
+        } catch {}
+    }
     // Migrate previous releases once so the visible preferences match the runtime config.
     const processingConfig = join(directory, "config.json");
     if (configChange?.phase !== "blocked" && existsSync(processingConfig)) {
@@ -931,6 +1021,8 @@ else {
           workDir: settings.workDir,
           ...validateProcessing({ ...saved, ...input }),
           ...(next.whisperCpp ? { whisperCpp: next.whisperCpp } : {}),
+          ...(next.ffmpeg ? { ffmpeg: next.ffmpeg } : {}),
+          ...(next.ffprobe ? { ffprobe: next.ffprobe } : {}),
           ...(next.generationEngine ? { stableDiffusion: next.generationEngine.executable } : {}),
           paused: false,
           localSettings: true,

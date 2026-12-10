@@ -65,8 +65,9 @@ test("Windows startup approval is respected and explicitly reenabled", () => {
 });
 test("unsupported/development apps and malformed IPC values cannot register", () => {
   for (const options of [
-    { platform: "darwin" },
+    { platform: "linux" },
     { platform: "win32", dev: true },
+    { platform: "darwin", dev: true },
   ]) {
     const f = fixture();
     if (options.dev) f.app.isPackaged = false;
@@ -142,4 +143,48 @@ test("missing startup registration never enables startup automatically", () => {
   f.control.restore(undefined);
   f.control.restore("C:/missing.exe");
   assert.equal(f.calls.length, 0);
+});
+
+function macFixture(status, deny = false) {
+  const calls = [];
+  let current = status;
+  const app = {
+    isPackaged: true,
+    getLoginItemSettings() {
+      return { status: current, openAtLogin: current === "enabled" };
+    },
+    setLoginItemSettings(options) {
+      calls.push(options);
+      if (!options.openAtLogin) current = "not-registered";
+      else current = deny ? "requires-approval" : "enabled";
+    },
+  };
+  return { app, calls };
+}
+
+test("macOS reports startup from the system login items status", () => {
+  for (const [status, expected] of [
+    ["enabled", { enabled: true, registered: true, approvalRequired: false }],
+    ["requires-approval", { enabled: false, registered: true, approvalRequired: true }],
+    ["not-registered", { enabled: false, registered: false, approvalRequired: false }],
+    ["not-found", { enabled: false, registered: false, approvalRequired: false }],
+  ]) {
+    const control = createLoginController(macFixture(status).app, { platform: "darwin" });
+    assert.deepEqual(control.state(), { supported: true, ...expected });
+  }
+});
+
+test("macOS login item toggles without an executable path", () => {
+  const f = macFixture("not-registered"),
+    control = createLoginController(f.app, { platform: "darwin" });
+  assert.equal(control.set(true).enabled, true);
+  assert.deepEqual(f.calls[0], { openAtLogin: true });
+  assert.equal(control.set(false).registered, false);
+});
+
+test("macOS approval of the login item is required before reporting success", () => {
+  const f = macFixture("not-registered", true),
+    control = createLoginController(f.app, { platform: "darwin" });
+  assert.throws(() => control.set(true), /Объекты входа/);
+  assert.equal(control.state().approvalRequired, true);
 });

@@ -253,7 +253,7 @@
               <label><input type="radio" name="videoMode" value="cpu">Процессор</label>
               <label><input type="radio" name="videoMode" value="gpu">Видеокарта</label>
             </div>
-            <p class="hint">Авто использует NVIDIA NVENC, если он доступен. Старые задания с обязательным CPU-профилем выполняются на CPU.</p>
+            <p class="hint" id="videoModeHint">Авто использует проверенный аппаратный кодировщик: NVENC на Windows, VideoToolbox на Mac. Старые задания с обязательным CPU-профилем выполняются на CPU.</p>
             <div id="videoReadiness" class="readiness" hidden>
               <p class="hint" id="videoReadinessMessage"></p>
               <div class="actions">
@@ -270,7 +270,7 @@
               <label><input type="radio" name="audioMode" value="cpu">Процессор</label>
               <label><input type="radio" name="audioMode" value="gpu">Видеокарта</label>
             </div>
-            <p class="hint" id="speechModeHint">Авто использует ускорение установленного движка. Для GeForce нужна сборка whisper.cpp с CUDA. Подготовка аудиофайла выполняется на CPU.</p>
+            <p class="hint" id="speechModeHint">Авто использует ускорение установленного движка. Для GeForce нужна сборка whisper.cpp с CUDA, на Apple Silicon — сборка с Metal. Подготовка аудиофайла выполняется на CPU.</p>
             <div id="speechReadiness" class="readiness" hidden>
               <p class="hint" id="speechReadinessMessage"></p>
               <div class="actions">
@@ -296,13 +296,14 @@
       <section class="card startup-card" id="startupCard">
         <label class="startup-toggle"
           ><input id="autostart" type="checkbox" disabled /><span
-            ><strong>Запускать при входе в Windows</strong
+            ><strong id="autostartTitle">Запускать при входе в Windows</strong
             ><small
               >Подключаться к серверу автоматически и работать в фоне.</small
             ></span
           ></label
         >
         <p id="autostartHint" class="hint">Сначала сохраните подключение.</p>
+        <p id="legacyAgentHint" class="notice" role="alert" hidden></p>
         <label class="startup-toggle"
           ><input id="autoConnect" type="checkbox" /><span
             ><strong>Подключаться к серверу автоматически</strong

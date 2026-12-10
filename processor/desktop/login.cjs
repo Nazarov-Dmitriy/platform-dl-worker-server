@@ -1,11 +1,32 @@
 const NAME = "Worker Processor";
 const ARGS = ["--background"];
+const MAC_STATUS = {
+  enabled: true,
+  "requires-approval": false,
+  "not-registered": false,
+  "not-found": false,
+};
 
 function createLoginController(app, options = {}) {
   const platform = options.platform || process.platform;
   const executable = options.executable || process.execPath;
   const name = options.name || NAME;
+  function macState() {
+    const native = app.getLoginItemSettings();
+    // macOS reports the registration in System Settings; approval still belongs
+    // to the user there, so the switch must not pretend it is already active.
+    return {
+      supported: true,
+      registered: native.status !== "not-registered" && native.status !== "not-found",
+      enabled: MAC_STATUS[native.status] ?? !!native.openAtLogin,
+      approvalRequired: native.status === "requires-approval",
+    };
+  }
   function state(path = executable) {
+    if (platform === "darwin") {
+      if (!app.isPackaged) return { supported: false, enabled: false, registered: false };
+      return macState();
+    }
     const supported = platform === "win32" && app.isPackaged;
     if (!supported)
       return { supported: false, enabled: false, registered: false };
@@ -22,8 +43,15 @@ function createLoginController(app, options = {}) {
   function set(enabled) {
     if (typeof enabled !== "boolean")
       throw Error("Некорректная настройка автозапуска.");
-    if (platform !== "win32" || !app.isPackaged)
-      throw Error("Автозапуск пока доступен в собранном приложении Windows.");
+    if (!app.isPackaged || (platform !== "win32" && platform !== "darwin"))
+      throw Error("Автозапуск доступен в собранном приложении Windows или macOS.");
+    if (platform === "darwin") {
+      app.setLoginItemSettings({ openAtLogin: enabled });
+      const actual = macState();
+      if (actual.enabled !== enabled)
+        throw Error("macOS добавила Worker в объекты входа, но запуск ещё не разрешён. Разрешите его в «Системные настройки» → «Основные» → «Объекты входа».");
+      return actual;
+    }
     app.setLoginItemSettings({
       name,
       path: executable,

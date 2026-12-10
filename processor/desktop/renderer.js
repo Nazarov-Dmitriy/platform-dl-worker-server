@@ -68,6 +68,12 @@ function drawCapabilityReadiness(key, entry) {
   if (entry && entry.ok) {
     choices.hidden = false;
     box.hidden = true;
+    if (key === "video") {
+      const hint = $("videoModeHint");
+      if (hint) hint.textContent = entry.encoder
+        ? "Аппаратное кодирование " + entry.label + " проверено реальным кадром. «Автоматически» использует его, «Процессор» кодирует на CPU. Старые задания с обязательным CPU-профилем выполняются на CPU."
+        : "Аппаратное кодирование недоступно. «Автоматически» и «Процессор» кодируют на CPU; «Видеокарта» откажется с объяснением причины.";
+    }
     return;
   }
   choices.hidden = true;
@@ -134,6 +140,9 @@ function refreshSpeechBuild() {
   if (whisperBuild === "cuda")
     hint.textContent =
       "Установлен движок с CUDA. «Авто» использует видеокарту NVIDIA, «Процессор» работает на CPU.";
+  else if (whisperBuild === "metal")
+    hint.textContent =
+      "Установлен движок с Metal. «Авто» использует графическое ядро Apple Silicon, «Процессор» работает на CPU.";
   else if (whisperBuild === "cpu")
     hint.textContent =
       "Установлен CPU-движок. Ускорение на видеокарте недоступно — используйте «Авто» или «Процессор».";
@@ -183,6 +192,10 @@ function notice(message) {
 }
 function drawAutostart(value) {
   if (value) autostart = value;
+  const mac = autostart.platform === "darwin";
+  $("autostartTitle").textContent = mac
+    ? "Запускать при входе в macOS"
+    : "Запускать при входе в Windows";
   $("autostart").checked = pendingAutostart ?? autostart.enabled;
   $("autostart").disabled =
     busy ||
@@ -192,12 +205,30 @@ function drawAutostart(value) {
     pendingAutostart !== undefined
       ? "Сохраняем настройку…"
       : !autostart.supported
-        ? "Доступно в собранном приложении Windows."
+        ? mac
+          ? "Доступно в собранном приложении macOS."
+          : "Доступно в собранном приложении Windows."
         : !autostart.configured
           ? "Сначала сохраните подключение."
-          : autostart.enabled
-            ? "Включено. После входа в Windows обработчик подключится сам. Папку приложения не перемещайте."
-            : "Выключено. Приложение запускается вручную.";
+          : autostart.approvalRequired
+            ? "macOS добавила Worker в объекты входа. Разрешите запуск в «Системные настройки» → «Основные» → «Объекты входа»."
+            : autostart.enabled
+              ? mac
+                ? "Включено. После входа в macOS обработчик подключится сам. Приложение из папки не перемещайте."
+                : "Включено. После входа в Windows обработчик подключится сам. Папку приложения не перемещайте."
+              : "Выключено. Приложение запускается вручную.";
+  const legacy = autostart.legacyAgent;
+  const conflict = !!legacy?.installed;
+  $("legacyAgentHint").hidden = !conflict;
+  $("legacyAgentHint").textContent = conflict
+    ? "Найден старый автозапуск терминального обработчика (" + legacy.label + "). " +
+      "Удалите его, иначе два обработчика будут подключаться одним токеном: launchctl bootout gui/" +
+      "$(id -u)/" + legacy.label + " и удалить файл " + (legacy.path || "~/Library/LaunchAgents/" + legacy.label + ".plist") + "."
+    : "";
+  if (conflict && !autostart.enabled) {
+    $("autostart").disabled = true;
+    $("autostart").checked = false;
+  }
 }
 function drawLaunch(value) {
   if (value) launch = value;
@@ -260,7 +291,9 @@ function drawJobs(jobs = []) {
     const stage = document.createElement("td"); stage.textContent = stages[job.stage] || "Подготовка";
     if (job.stage === "TRANSCODING" && job.encoder) {
       const engine = document.createElement("small");
-      engine.textContent = job.encoder === "h264_nvenc" ? "NVIDIA NVENC" : job.encoder === "copy" ? "Без перекодирования" : "Процессор";
+      engine.textContent = job.encoder === "h264_nvenc" ? "NVIDIA NVENC"
+        : job.encoder === "h264_videotoolbox" ? "Apple VideoToolbox"
+          : job.encoder === "copy" ? "Без перекодирования" : "Процессор";
       stage.append(engine);
     }
     const cell = document.createElement("td");

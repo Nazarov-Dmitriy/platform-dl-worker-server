@@ -1,4 +1,4 @@
-import { canNvenc, selectVideoEncoder, videoCodecArgs } from "./encoding.js";
+import { detectHardwareEncoder, selectVideoEncoder, videoCodecArgs } from "./encoding.js";
 import { setPriority, constants } from "node:os";
 import { VideoProgress } from "./video-progress.js";
 import { performance } from "node:perf_hooks";
@@ -117,8 +117,21 @@ async function run() {
   const plan = decidePlan(probe, profile);
   threads = Math.max(1, Math.min(1024, Number(work.cpuThreads) || 2));
   const needsEncoding = plan.some(item => item.mode === "ENCODE");
-  if (needsEncoding) encoder = selectVideoEncoder(work.videoMode || "auto", profile.encoderPolicy,
-    work.videoMode !== "cpu" && profile.encoderPolicy === "HARDWARE_ALLOWED" && canNvenc(work.ffmpeg));
+  if (needsEncoding) {
+    const requested = work.videoMode || "auto";
+    const hardware = requested !== "cpu" && profile.encoderPolicy === "HARDWARE_ALLOWED"
+      ? detectHardwareEncoder(work.ffmpeg) : undefined;
+    try {
+      encoder = selectVideoEncoder(requested, profile.encoderPolicy, hardware);
+    } catch (error) {
+      // "Видеокарта" must say why it refused instead of silently using the CPU.
+      if (error instanceof Error && error.message === "GPU_UNAVAILABLE") {
+        const name = process.platform === "darwin" ? "VideoToolbox" : "NVENC";
+        throw new Error("Аппаратное кодирование " + name + " недоступно. Выберите «Автоматически» или «Процессор».");
+      }
+      throw error;
+    }
+  }
   const renditions = [];
   let sequence = 0;
   for (const [index, item] of plan.entries()) {
