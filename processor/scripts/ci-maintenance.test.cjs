@@ -121,14 +121,16 @@ test("setup installs an elevated on-demand task", async () => {
   assert.match(setupScript, /Register-ScheduledTask/);
   assert.match(setupScript, /-LogonType Interactive -RunLevel Highest/);
   assert.match(setupScript, /-AllowStartIfOnBatteries/);
+  assert.match(setupScript, /wscript\.exe.*\/\/B \/\/NoLogo/);
+  assert.match(io.files.get("X:\\compact\\ci-compact-hidden.js"), /shell\.Run\(command, 0, true\)/);
   assert.doesNotMatch(setupScript, /-Trigger/);
   assert.match(setupScript, /X:\\compact\\compact-vhd.ps1/);
   assert.doesNotMatch(setupScript, /-Request/);
 });
 
 test("compact rewrites the request, terminates the distro, runs the task and reads the result", async () => {
-  const io = memFs({ [copiedHelper]: "# helper" });
-  const mirror = { terminated: [] };
+  const helper = "X:\\source\\compact-vhd.ps1";
+  const io = memFs({ [copiedHelper]: "# old helper", [helper]: "# updated helper" });
   const compiled = {
     exitCode: 0, compacted: true, beforeBytes: 1234, afterBytes: 567,
     output: "successfully compacted the virtual disk file", error: "",
@@ -136,6 +138,7 @@ test("compact rewrites the request, terminates the distro, runs the task and rea
   const run = recordRun([
     { exact: "C:\\schtasks /query /tn Worker-Processor-CompactVHD /xml", code: 0, stdout: taskXml },
     { exact: "C:\\schtasks /run /tn Worker-Processor-CompactVHD", code: 0 },
+    { code: 0 },
   ]);
   const mm = createDiskMaintenance({
     platform: "win32",
@@ -149,16 +152,22 @@ test("compact rewrites the request, terminates the distro, runs the task and rea
       assert.equal(request.vhdx.toLowerCase(), vhdx.toLowerCase());
       io.files.set("X:\\compact\\ci-compact-result.json", JSON.stringify({ ...compiled, requestId: request.requestId }));
     },
-    terminate: name => mirror.terminated.push(name),
     schtasks: "C:\\schtasks",
+    helper,
     directory: "X:\\compact",
   });
   const result = await mm.compact("Worker-CI");
   assert.equal(result.beforeBytes, 1234);
+  assert.equal(io.files.get(copiedHelper), "# updated helper");
   assert.equal(result.afterBytes, 567);
   assert.match(result.message, /уменьшился на 667 байт/);
   assert.ok(run.calls.some(call => call.args.includes("/usr/sbin/fstrim")));
-  assert.deepEqual(mirror.terminated, ["Worker-CI"]);
+  const stop = run.calls.findIndex(call => call.args.includes("--terminate"));
+  const start = run.calls.findIndex(call => call.args.includes("/run"));
+  assert.ok(stop >= 0 && start > stop);
+  assert.deepEqual(run.calls[stop].args, ["--terminate", "Worker-CI"]);
+  assert.deepEqual(run.calls[stop + 1].args, ["--list", "--running", "--quiet"]);
+  assert.deepEqual(run.calls[stop + 2].args, ["--shutdown"]);
   assert.equal(io.files.has("X:\\compact\\ci-compact-result.json"), false);
 });
 
@@ -166,10 +175,37 @@ test("setup script quotes paths containing spaces and apostrophes", () => {
   const script = setupScriptContent({
     powershell: "C:\\Windows\\powershell.exe",
     helper: "C:\\owner's dir\\compact-vhd.ps1",
+    launcher: "C:\\owner's dir\\ci-compact-hidden.js",
+    wscript: "C:\\Windows\\wscript.exe",
     taskName: "Worker-Processor-CompactVHD",
   });
-  assert.ok(script.includes('-File "C:\\owner\'\'s dir\\compact-vhd.ps1"'));
+  assert.ok(script.includes('"C:\\owner\'\'s dir\\compact-vhd.ps1"'));
   const elevation = elevationCommand("C:\\Windows\\powershell.exe", "C:\\dir name\\setup.ps1");
   assert.match(elevation, /Start-Process/);
   assert.match(elevation, /-Verb RunAs/);
+});
+
+test("compaction leaves the WSL VM running when another distribution is active", async () => {
+  const helper = "X:\\source\\compact-vhd.ps1";
+  const io = memFs({ [copiedHelper]: "# helper", [helper]: "# helper" });
+  const calls = [];
+  const mm = createDiskMaintenance({
+    platform: "win32",
+    fs: io,
+    query: () => registry,
+    roots: [],
+    exists: () => true,
+    helper,
+    directory: "X:\\compact",
+    run: async (_exe, args) => {
+      calls.push(args);
+      if (args.includes("/xml")) return { code: 0, stdout: taskXml };
+      if (args.includes("--running")) return { code: 0, stdout: "docker-desktop\r\n" };
+      if (args.includes("/run")) return { code: 1 };
+      return { code: 0 };
+    },
+  });
+  await assert.rejects(mm.compact("Worker-CI"), /Не удалось запустить задачу сжатия/);
+  assert.ok(calls.some(args => args.includes("/run")));
+  assert.ok(!calls.some(args => args.includes("--shutdown")));
 });

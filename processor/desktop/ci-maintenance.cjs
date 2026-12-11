@@ -3,13 +3,28 @@ const { randomUUID } = require("node:crypto");
 const fs = require("node:fs");
 const { join } = require("node:path");
 const { tmpdir } = require("node:os");
-const { inspectWslDisk, terminateDistro, DISK_NAME } = require("./ci-wsl.cjs");
+const { inspectWslDisk, DISK_NAME } = require("./ci-wsl.cjs");
 
 const TASK_NAME = "Worker-Processor-CompactVHD";
 const TASK_DESCRIPTION = "Worker Processor WSL disk compaction v2";
 const HELPER_SCRIPT = "compact-vhd.ps1";
+const LAUNCHER_SCRIPT = "ci-compact-hidden.js";
+const LAUNCHER = [
+  "var args = WScript.Arguments;",
+  "var shell = new ActiveXObject('WScript.Shell');",
+  "var quote = String.fromCharCode(34);",
+  "var command = quote + args.Item(0) + quote +",
+  "  ' -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ' + quote + args.Item(1) + quote;",
+  "WScript.Quit(shell.Run(command, 0, true));",
+].join("\r\n");
 const REQUEST_FILE = "ci-compact-request.json";
 const RESULT_FILE = "ci-compact-result.json";
+const COMPACTION_ERRORS = {
+  busy: "Диск WSL всё ещё используется. Закройте терминалы Worker-CI и повторите очистку.",
+  inspect: "Не удалось прочитать размер файла диска WSL.",
+  script: "Не удалось подготовить команды сжатия. Проверьте путь к файлу диска WSL.",
+  diskpart: "Windows не смогла сжать диск WSL. Повторите очистку после завершения сборок.",
+};
 
 function decode(value) {
   if (!Buffer.isBuffer(value)) return String(value ?? "");
@@ -42,11 +57,11 @@ function defaultRun(exe, args, options = {}) {
 const defaultWait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const psString = value => "'" + String(value).replace(/'/g, "''") + "'";
 
-function setupScriptContent({ powershell, helper, taskName = TASK_NAME }) {
-  const args = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + helper + '"';
+function setupScriptContent({ powershell, helper, launcher, wscript, taskName = TASK_NAME }) {
+  const args = '//B //NoLogo "' + launcher + '" "' + powershell + '" "' + helper + '"';
   return [
     "$ErrorActionPreference = 'Stop'",
-    "$action = New-ScheduledTaskAction -Execute " + psString(powershell) + " -Argument " + psString(args),
+    "$action = New-ScheduledTaskAction -Execute " + psString(wscript) + " -Argument " + psString(args),
     "$principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Highest",
     "$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 30)",
     "Register-ScheduledTask -TaskName " + psString(taskName) +
@@ -69,13 +84,14 @@ function createDiskMaintenance(options = {}) {
   const run = options.run || defaultRun;
   const wait = options.wait || defaultWait;
   const io = options.fs || fs;
-  const terminate = options.terminate || terminateDistro;
   const powershell = options.powershell || powershellExe(env);
   const schtasks = options.schtasks || schtasksExe(env);
   const wsl = join(winRoot(env), "System32", "wsl.exe");
+  const wscript = join(winRoot(env), "System32", "wscript.exe");
   const helper = options.helper || helperScript();
   const directory = options.directory || join(tmpdir(), "worker-compact");
   const helperCopy = join(directory, HELPER_SCRIPT);
+  const launcher = join(directory, LAUNCHER_SCRIPT);
   const taskName = options.taskName || TASK_NAME;
   const request = options.requestPath || join(directory, REQUEST_FILE);
   const resultFile = options.resultPath || join(directory, RESULT_FILE);
@@ -119,7 +135,8 @@ function createDiskMaintenance(options = {}) {
     vhdxOf(distribution);
     io.mkdirSync(directory, { recursive: true });
     io.copyFileSync(helper, helperCopy);
-    const script = setupScriptContent({ powershell, helper: helperCopy, taskName });
+    io.writeFileSync(launcher, LAUNCHER, "ascii");
+    const script = setupScriptContent({ powershell, helper: helperCopy, launcher, wscript, taskName });
     io.writeFileSync(setupFile, "\uFEFF" + script, "utf8");
     const result = await run(powershell, ["-NoProfile", "-NonInteractive", "-Command", elevationCommand(powershell, setupFile)]);
     const current = await status(distribution);
@@ -142,13 +159,28 @@ function createDiskMaintenance(options = {}) {
       error.needsSetup = true;
       throw error;
     }
+    // The existing scheduled task keeps its path when the app is updated.
+    io.copyFileSync(helper, helperCopy);
     const trimmed = await run(wsl, ["--distribution", distribution, "--user", "root", "--exec", "/usr/sbin/fstrim", "/"], { timeout: 180000 });
     if (trimmed.code !== 0) throw Error("Не удалось передать свободные блоки диска Windows (TRIM, код " + trimmed.code + ").");
+
+    const stopped = await run(wsl, ["--terminate", distribution], { timeout: 30000 });
+    if (stopped.code !== 0) throw Error("Не удалось остановить " + distribution + " (код " + stopped.code + ").");
+    const running = await run(wsl, ["--list", "--running", "--quiet"], { timeout: 10000 });
+    if (running.code !== 0) throw Error("Не удалось проверить остановку " + distribution + ".");
+    const activeDistributions = running.stdout.split(/\r?\n/).map(name => name.trim()).filter(Boolean);
+    if (activeDistributions.some(name => name.toLowerCase() === distribution.toLowerCase()))
+      throw Error(distribution + " снова запустился. Закройте его терминалы и повторите очистку.");
+    // The WSL VM can retain the stopped distro's VHDX until it shuts down.
+    // Leave the VM running while any other distro is active.
+    if (activeDistributions.length === 0) {
+      const shutdown = await run(wsl, ["--shutdown"], { timeout: 30000 });
+      if (shutdown.code !== 0) throw Error("Не удалось освободить файл диска WSL (код " + shutdown.code + ").");
+    }
 
     const requestId = randomUUID();
     io.rmSync(resultFile, { force: true });
     io.writeFileSync(request, JSON.stringify({ vhdx, resultPath: resultFile, requestId }), "utf8");
-    terminate(distribution);
     const started = await run(schtasks, ["/run", "/tn", taskName]);
     if (started.code !== 0)
       throw Error("Не удалось запустить задачу сжатия Windows (код " + started.code + "). Проверьте настройку сжатия.");
@@ -159,7 +191,11 @@ function createDiskMaintenance(options = {}) {
         const parsed = JSON.parse(io.readFileSync(resultFile, "utf8").replace(/^\uFEFF/, ""));
         if (parsed.requestId === requestId) {
           io.rmSync(resultFile, { force: true });
-          if (parsed.exitCode !== 0 || !parsed.compacted) throw Error(parsed.error || "Сжатие диска не завершилось.");
+          if (parsed.exitCode !== 0 || !parsed.compacted) {
+            if (parsed.errorCode === "busy" && activeDistributions.length > 0)
+              throw Error("Диск сборок остаётся открыт. Завершите работу других дистрибутивов WSL и повторите очистку.");
+            throw Error(Object.hasOwn(COMPACTION_ERRORS, parsed.errorCode) ? COMPACTION_ERRORS[parsed.errorCode] : "Windows не смогла сжать диск WSL.");
+          }
           const { beforeBytes, afterBytes } = parsed;
           if (!Number.isSafeInteger(beforeBytes) || !Number.isSafeInteger(afterBytes) || beforeBytes <= 0 || afterBytes <= 0)
             throw Error("Windows не вернула размер диска после сжатия.");

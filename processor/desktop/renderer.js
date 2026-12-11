@@ -826,8 +826,6 @@ function ciEntryDraw(root, status) {
   root.querySelector(".ci-dot").setAttribute("data-phase", phase);
   root.querySelector(".ci-entry-title").textContent = ciEntryTitle(root);
   root.querySelector(".ci-entry-status").textContent = status?.message || ({ stopped: "Сборки остановлены.", connecting: "Подключение к GitHub…", idle: "Готов принимать сборки.", busy: "Выполняется сборка.", maintenance: "Обслуживание диска сборок…", error: "Ошибка runner." })[phase] || "Состояние неизвестно.";
-  if (phase !== "maintenance" && status?.diskMaintenanceMessage)
-    root.querySelector(".ci-entry-status").textContent += " " + status.diskMaintenanceMessage;
 }
 function ciRepoLine(repo) {
   const phase = ciPhase(repo.status);

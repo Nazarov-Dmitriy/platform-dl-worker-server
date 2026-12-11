@@ -185,11 +185,12 @@ test "$(readlink -f "/proc/$pid/cwd")" = "$(pwd -P)" || exit 71
 diag=$1/_diag
 runner=$(ls -1t "$diag"/Runner_*.log 2>/dev/null | head -1 || true)
 if test -n "$runner"; then
-  last=$(grep -E 'Running job: |Job .+ completed with result: ' "$runner" | tail -1 || true)
+  last=$(grep -Eo 'Running job: .*|Job .+ completed with result: .*' "$runner" | tail -1 || true)
   case "$last" in
     'Running job:'*) exit 72 ;;
   esac
 fi
+if pgrep -g "$pid" -x Runner.Worker >/dev/null; then exit 72; fi
 kill -TERM -- "-$pid"
 flock -w 20 .worker-ci.lock -c true
 `;

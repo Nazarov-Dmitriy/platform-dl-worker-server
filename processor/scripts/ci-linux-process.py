@@ -12,6 +12,15 @@ with tempfile.TemporaryDirectory(prefix='worker-ci-test-') as folder:
         assert pid > 1
         duplicate = subprocess.run(['bash', '-c', scripts['RUN'], 'worker-ci', folder], capture_output=True, timeout=5)
         assert duplicate.returncode == 73, duplicate.stderr
+        diag = root / '_diag'
+        diag.mkdir()
+        (diag / 'Runner_test.log').write_text(
+            '[2026-12-11 11:28:17Z INFO Terminal] WRITE LINE: 2026-12-11 11:28:17Z: Job test completed with result: Succeeded\n'
+            '[2026-12-11 11:28:20Z INFO Terminal] WRITE LINE: 2026-12-11 11:28:20Z: Running job: docker-build\n'
+        )
+        deferred = subprocess.run(['bash', '-c', scripts['STOP_IF_IDLE'], 'worker-ci', folder], capture_output=True, timeout=5)
+        assert deferred.returncode == 72, (deferred.returncode, deferred.stderr)
+        assert running.poll() is None
         stopped = subprocess.run(['bash', '-c', scripts['STOP'], 'worker-ci', folder], capture_output=True, timeout=5)
         assert stopped.returncode == 0, stopped.stderr
         running.communicate(timeout=5)
