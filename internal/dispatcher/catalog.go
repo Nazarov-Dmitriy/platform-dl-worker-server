@@ -22,7 +22,7 @@ var whisperLanguages = []string{
 	"mg", "as", "tt", "haw", "ln", "ha", "ba", "jw", "su", "yue",
 }
 
-// Base and small precede large-v3 and support 99 languages (no Cantonese token).
+// Small and medium precede large-v3 and support 99 languages (no Cantonese token).
 func baseWhisperLanguages() []string {
 	out := []string{}
 	for _, language := range whisperLanguages {
@@ -101,31 +101,39 @@ func nllbEntry() ModelEntry {
 	}
 }
 
+const whisperCppHF = "5359861c739e955e79d9a303bcbc70fb988958b1"
+
+func whisperCppEntry(id, revision, file, sha256 string, download, ram int64, languages []string) ModelEntry {
+	return ModelEntry{
+		ID: id, Revision: revision, Executor: "whisper.cpp",
+		Purpose: "RECOGNITION", OS: []string{"windows", "darwin", "linux"},
+		Architectures: []string{"amd64", "arm64"}, Accelerators: []string{"cpu", "cuda", "metal"},
+		RecognitionLanguages: languages, TranslationDirections: []Pair{},
+		DownloadBytes: download, MinimumRAMBytes: ram, MinimumVRAMBytes: 0,
+		SHA256: sha256,
+		DownloadURL: "https://huggingface.co/ggerganov/whisper.cpp/resolve/" + whisperCppHF + "/" + file,
+		License: "MIT", DescriptionSource: "https://github.com/openai/whisper/blob/main/whisper/tokenizer.py",
+		Operations: []string{"media.transcribe", "media.subtitles"},
+	}
+}
+
 func baseCatalog() []ModelEntry {
-	osAll := []string{"windows", "darwin", "linux"}
-	arch := []string{"amd64", "arm64"}
-	acc := []string{"cpu", "cuda", "metal"}
 	models := []ModelEntry{
-		{
-			ID: "whisper-cpp-base", Revision: "ggml-base-hf-5359861", Executor: "whisper.cpp",
-			Purpose: "RECOGNITION", OS: osAll, Architectures: arch, Accelerators: acc,
-			RecognitionLanguages: baseWhisperLanguages(), TranslationDirections: []Pair{},
-			DownloadBytes: 147951465, MinimumRAMBytes: 1 << 30, MinimumVRAMBytes: 0,
-			SHA256:      "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
-			DownloadURL: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.bin",
-			License:     "MIT", DescriptionSource: "https://github.com/openai/whisper/blob/main/whisper/tokenizer.py",
-			Operations:  []string{"media.transcribe", "media.subtitles"},
-		},
-		{
-			ID: "whisper-cpp-small", Revision: "ggml-small-hf-5359861", Executor: "whisper.cpp",
-			Purpose: "RECOGNITION", OS: osAll, Architectures: arch, Accelerators: acc,
-			RecognitionLanguages: baseWhisperLanguages(), TranslationDirections: []Pair{},
-			DownloadBytes: 487601967, MinimumRAMBytes: 2 << 30, MinimumVRAMBytes: 0,
-			SHA256:      "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
-			DownloadURL: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small.bin",
-			License:     "MIT", DescriptionSource: "https://github.com/openai/whisper/blob/main/whisper/tokenizer.py",
-			Operations:  []string{"media.transcribe", "media.subtitles"},
-		},
+		whisperCppEntry(
+			"whisper-cpp-small", "ggml-small-hf-5359861", "ggml-small.bin",
+			"1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
+			487601967, 2<<30, baseWhisperLanguages(),
+		),
+		whisperCppEntry(
+			"whisper-cpp-medium", "ggml-medium-hf-5359861", "ggml-medium.bin",
+			"6c14d5adee5f86394037b4e4e8b59f1673b6cee10e3cf0b11bbdbee79c156208",
+			1533763059, 5<<30, baseWhisperLanguages(),
+		),
+		whisperCppEntry(
+			"whisper-cpp-large-v3", "ggml-large-v3-hf-5359861", "ggml-large-v3.bin",
+			"64d182b440b98d5203c4f9bd541544d84c605196c4f7b845dfa11fb23594d1e2",
+			3095033483, 10<<30, whisperLanguages,
+		),
 	}
 	raw, err := contracts.Files.ReadFile("generation-catalog.json")
 	if err != nil {

@@ -140,54 +140,71 @@ export const whisperLanguages = [
 const osAll = ["windows", "darwin", "linux"];
 const arch = ["amd64", "arm64"];
 
+const whisperCppHF = "5359861c739e955e79d9a303bcbc70fb988958b1";
+const whisperWithoutYue = whisperLanguages.filter(
+  (language) => language !== "yue",
+);
+
+function whisperCppModel(
+  id: string,
+  revision: string,
+  file: string,
+  sha256: string,
+  downloadBytes: number,
+  minimumRamBytes: number,
+  recognitionLanguages: string[],
+): ModelEntry {
+  return {
+    id,
+    revision,
+    executor: "whisper.cpp",
+    purpose: "RECOGNITION",
+    os: osAll,
+    architectures: arch,
+    accelerators: ["cpu", "cuda", "metal"],
+    recognitionLanguages,
+    translationDirections: [],
+    downloadBytes,
+    minimumRamBytes,
+    minimumVramBytes: 0,
+    sha256,
+    downloadUrl: `https://huggingface.co/ggerganov/whisper.cpp/resolve/${whisperCppHF}/${file}`,
+    license: "MIT",
+    descriptionSource:
+      "https://github.com/openai/whisper/blob/main/whisper/tokenizer.py",
+    operations: ["media.transcribe", "media.subtitles"],
+  };
+}
+
 export const bundledCatalog: ModelEntry[] = [
   ...JSON.parse(readFileSync(new URL("./generation-catalog.json", import.meta.url), "utf8")) as ModelEntry[],
-  {
-    id: "whisper-cpp-base",
-    revision: "ggml-base-hf-5359861",
-    executor: "whisper.cpp",
-    purpose: "RECOGNITION",
-    os: osAll,
-    architectures: arch,
-    accelerators: ["cpu", "cuda", "metal"],
-    recognitionLanguages: whisperLanguages.filter(
-      (language) => language !== "yue",
-    ),
-    translationDirections: [],
-    downloadBytes: 147951465,
-    minimumRamBytes: 1 * 1024 ** 3,
-    minimumVramBytes: 0,
-    sha256: "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
-    downloadUrl:
-      "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.bin",
-    license: "MIT",
-    descriptionSource:
-      "https://github.com/openai/whisper/blob/main/whisper/tokenizer.py",
-    operations: ["media.transcribe", "media.subtitles"],
-  },
-  {
-    id: "whisper-cpp-small",
-    revision: "ggml-small-hf-5359861",
-    executor: "whisper.cpp",
-    purpose: "RECOGNITION",
-    os: osAll,
-    architectures: arch,
-    accelerators: ["cpu", "cuda", "metal"],
-    recognitionLanguages: whisperLanguages.filter(
-      (language) => language !== "yue",
-    ),
-    translationDirections: [],
-    downloadBytes: 487601967,
-    minimumRamBytes: 2 * 1024 ** 3,
-    minimumVramBytes: 0,
-    sha256: "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
-    downloadUrl:
-      "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small.bin",
-    license: "MIT",
-    descriptionSource:
-      "https://github.com/openai/whisper/blob/main/whisper/tokenizer.py",
-    operations: ["media.transcribe", "media.subtitles"],
-  },
+  whisperCppModel(
+    "whisper-cpp-small",
+    "ggml-small-hf-5359861",
+    "ggml-small.bin",
+    "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
+    487601967,
+    2 * 1024 ** 3,
+    whisperWithoutYue,
+  ),
+  whisperCppModel(
+    "whisper-cpp-medium",
+    "ggml-medium-hf-5359861",
+    "ggml-medium.bin",
+    "6c14d5adee5f86394037b4e4e8b59f1673b6cee10e3cf0b11bbdbee79c156208",
+    1533763059,
+    5 * 1024 ** 3,
+    whisperWithoutYue,
+  ),
+  whisperCppModel(
+    "whisper-cpp-large-v3",
+    "ggml-large-v3-hf-5359861",
+    "ggml-large-v3.bin",
+    "64d182b440b98d5203c4f9bd541544d84c605196c4f7b845dfa11fb23594d1e2",
+    3095033483,
+    10 * 1024 ** 3,
+    whisperLanguages,
+  ),
   ...(JSON.parse(
     readFileSync(
       new URL("./translation-catalog.json", import.meta.url),

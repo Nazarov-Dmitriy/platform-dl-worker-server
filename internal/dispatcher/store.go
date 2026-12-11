@@ -115,10 +115,10 @@ func Open(path string, config Config) (*Store, error) {
 			return fail(e)
 		}
 	}
-	if version > 10 {
+	if version > 11 {
 		return fail(errors.New("unsupported database schema version"))
 	}
-	for i, name := range []string{"001_core.sql", "002_device_messages.sql", "003_transfers.sql", "004_models.sql", "005_admin.sql", "006_deleted_devices.sql", "007_deleted_sites.sql", "008_device_priority.sql", "009_catalog_pins.sql", "010_catalog_seeded.sql"} {
+	for i, name := range []string{"001_core.sql", "002_device_messages.sql", "003_transfers.sql", "004_models.sql", "005_admin.sql", "006_deleted_devices.sql", "007_deleted_sites.sql", "008_device_priority.sql", "009_catalog_pins.sql", "010_catalog_seeded.sql", "011_whisper_quality_catalog.sql"} {
 		if version >= i+1 {
 			continue
 		}

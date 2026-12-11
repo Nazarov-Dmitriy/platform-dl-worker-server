@@ -5,12 +5,14 @@
 
 Каталог:
 
-- `whisper-cpp-base`, `ggml-base-hf-5359861`, около 148 MB.
-- `whisper-cpp-small`, `ggml-small-hf-5359861`, около 488 MB.
+- `whisper-cpp-small`, `ggml-small-hf-5359861`, около 488 MB, запас ОЗУ 2 ГБ.
+- `whisper-cpp-medium`, `ggml-medium-hf-5359861`, около 1.53 GB, запас ОЗУ 5 ГБ.
+- `whisper-cpp-large-v3`, `ggml-large-v3-hf-5359861`, около 3.10 GB, запас ОЗУ 10 ГБ.
 - `opus-mt-en-ru-q8` и `opus-mt-ru-en-q8`, по 118 MB;
   точные версии/файлы в `contracts/translation-catalog.json`.
 
-Base/small поддерживают 99 языков исходного Whisper, без Cantonese/yue из large-v3.
+Small и medium поддерживают 99 языков исходного Whisper, без Cantonese/yue.
+large-v3 включает yue. Пакет base (~148 MB) из каталога убран: качество недостаточно.
 Язык auto берётся из JSON whisper.cpp. Аудио возвращается на исходном языке;
 перевод выполняется для субтитров. FAST/QUALITY/AUTO выбирают среди активных моделей,
 помещающихся в свободной RAM. Работают резерв RAM и независимые пороги CPU/RAM/диска.

@@ -74,7 +74,7 @@ const source = join(work, "jfk.wav");
 writeFileSync(source, bytes);
 const transcript = await run({
   operation: "recognize",
-  model: await model("whisper-cpp-base"),
+  model: await model("whisper-cpp-small"),
   source,
   dir: work,
   requested: "auto",

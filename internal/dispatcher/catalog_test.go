@@ -13,31 +13,47 @@ func TestBaseCatalogUsesWhisperTokenizerLanguages(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	var rec ModelEntry
+	var small, medium, large ModelEntry
 	for _, m := range models {
-		if m.ID == "whisper-cpp-base" {
-			rec = m
+		switch m.ID {
+		case "whisper-cpp-base":
+			t.Fatal("base pack must not be offered")
+		case "whisper-cpp-small":
+			small = m
+		case "whisper-cpp-medium":
+			medium = m
+		case "whisper-cpp-large-v3":
+			large = m
 		}
 		if m.Executor == "catalog-test" {
 			t.Fatal("production catalog must not include catalog-test packs")
 		}
 	}
-	if rec.ID == "" || rec.Purpose != "RECOGNITION" {
-		t.Fatal(rec)
+	if small.ID == "" || small.Purpose != "RECOGNITION" {
+		t.Fatal(small)
 	}
-	if len(rec.RecognitionLanguages) < 90 {
-		t.Fatalf("whisper languages were truncated: %d", len(rec.RecognitionLanguages))
+	if medium.DownloadBytes != 1533763059 || medium.MinimumRAMBytes != 5<<30 {
+		t.Fatalf("medium: %+v", medium)
+	}
+	if large.DownloadBytes != 3095033483 || large.MinimumRAMBytes != 10<<30 {
+		t.Fatalf("large-v3: %+v", large)
+	}
+	if len(small.RecognitionLanguages) < 90 {
+		t.Fatalf("whisper languages were truncated: %d", len(small.RecognitionLanguages))
 	}
 	for _, lang := range []string{"uk", "th", "he", "sw"} {
-		if !contains(rec.RecognitionLanguages, lang) {
+		if !contains(small.RecognitionLanguages, lang) {
 			t.Fatalf("missing tokenizer language %s", lang)
 		}
 	}
-	if contains(rec.RecognitionLanguages, "yue") {
-		t.Fatal("base model has no Cantonese token")
+	if contains(small.RecognitionLanguages, "yue") || contains(medium.RecognitionLanguages, "yue") {
+		t.Fatal("small/medium have no Cantonese token")
 	}
-	if rec.DescriptionSource != "https://github.com/openai/whisper/blob/main/whisper/tokenizer.py" {
-		t.Fatal(rec.DescriptionSource)
+	if !contains(large.RecognitionLanguages, "yue") {
+		t.Fatal("large-v3 must include Cantonese")
+	}
+	if small.DescriptionSource != "https://github.com/openai/whisper/blob/main/whisper/tokenizer.py" {
+		t.Fatal(small.DescriptionSource)
 	}
 }
 

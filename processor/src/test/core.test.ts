@@ -26,7 +26,7 @@ import { decidePlan, type Probe, type Profile } from "../packaging.js";
 import { cleanupWork, createAttemptDir, utcDate } from "../files.js";
 import { downloadLink, TransferError, uploadLink } from "../transfer.js";
 import type { Config } from "../config.js";
-import { whisperLanguages } from "../catalog.js";
+import { bundledCatalog, whisperLanguages } from "../catalog.js";
 import {
   parseWhisperJson,
   cuesToVtt,
@@ -373,6 +373,20 @@ test("recognition languages come from the Whisper tokenizer list", () => {
   assert.ok(whisperLanguages.includes("uk"));
   assert.ok(whisperLanguages.length > 90);
   assert.equal(new Set(whisperLanguages).size, whisperLanguages.length);
+});
+test("bundled speech catalog is small, medium and large-v3", () => {
+  const speech = bundledCatalog.filter((m) => m.executor === "whisper.cpp");
+  assert.deepEqual(
+    speech.map((m) => m.id),
+    ["whisper-cpp-small", "whisper-cpp-medium", "whisper-cpp-large-v3"],
+  );
+  assert.equal(speech[0].downloadBytes, 487601967);
+  assert.equal(speech[1].downloadBytes, 1533763059);
+  assert.equal(speech[1].minimumRamBytes, 5 * 1024 ** 3);
+  assert.equal(speech[2].downloadBytes, 3095033483);
+  assert.equal(speech[2].minimumRamBytes, 10 * 1024 ** 3);
+  assert.equal(speech[0].recognitionLanguages.includes("yue"), false);
+  assert.equal(speech[2].recognitionLanguages.includes("yue"), true);
 });
 test("transcription accepts audio containers and rejects subtitles", () => {
   assert.equal(transcribeContentTypeAllowed("audio/mpeg"), true);
