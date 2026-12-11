@@ -6,10 +6,11 @@
 для самостоятельного аудио, язык `auto`/каталог Whisper, прогресс, ошибки языка/источника,
 доступность из каталога RECOGNITION. Путь до текста на сайте владелец подтвердил.
 Качество распознавания и полный стендовый прогон PASS не объявлены.
+План и чеклист перенесены в архив.
 
-- [x] **Бэк / ядро** — [план](../audio-processing-plan.md).
-- [x] **Фронт / панель или приложение** — интерфейс и состояния по [плану](../audio-processing-plan.md#этап-2--интерфейс-и-поставка).
-- [x] **Тестирование / приёмка** — [чеклист](../../testing/audio-processing.md) закрыт владельцем без стендового PASS по качеству.
+- [x] **Бэк / ядро** — [план](../archive/audio-processing-plan.md).
+- [x] **Фронт / панель или приложение** — интерфейс и состояния по [плану](../archive/audio-processing-plan.md#этап-2--интерфейс-и-поставка).
+- [x] **Тестирование / приёмка** — [чеклист](../../testing/archive/audio-processing.md) закрыт владельцем без стендового PASS по качеству.
 - [x] **Сайт** — [Backend](../../../../LRIGHT/serverBreasts/docs/plan/archive/audio-service-capabilities-plan.md),
   [Frontend](../../../../LRIGHT/front/docs/archive/Plans/audio-service-capabilities-plan.md).
 
