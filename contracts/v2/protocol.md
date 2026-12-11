@@ -75,6 +75,10 @@ artifact обязателен для AWAITING_PUBLICATION/PUBLISHING/SUCCEEDED/P
 | --- | --- | --- |
 | media.transcode | HLS, profile | subtitles: распознавание + отдельные переведённые дорожки |
 | media.transcribe | UTF-8 текст оригинала | Ничего; без таймкодов/перевода/говорящих |
+
+media.transcribe: источник FILE (аудио или контейнер сообщения), не HLS и не VTT.
+`sourceLanguage=auto` или код из списка Whisper; иначе `UNSUPPORTED_LANGUAGE`.
+Артефакт — один `TRANSCRIPT` `text/plain`; шаги subtitles запрещены.
 | media.subtitles | Отдельные дорожки: из видео (ASR) или перевод готового VTT | Оригинал/выбранные языки; без пересжатия видео; VTT-ветка без ASR |
 
 subtitles.includeOriginal=true или непустой targetLanguages обязательны семантически для видео-ветки.

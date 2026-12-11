@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import type { InstalledModel } from "./journal.js";
@@ -79,6 +79,34 @@ export function nllbLanguage(code: string): string | undefined {
   return nllbFlores[raw.toLowerCase()];
 }
 
+export function transcribeContentTypeAllowed(raw: string): boolean {
+  const ct = String(raw || "")
+    .split(";")[0]
+    .trim()
+    .toLowerCase();
+  if (ct.startsWith("audio/")) return true;
+  return ["application/ogg", "video/webm", "video/mp4", "video/quicktime"].includes(
+    ct,
+  );
+}
+
+export function assertRecognitionLanguage(
+  model: InstalledModel,
+  requested: string,
+) {
+  if (!requested || requested === "auto") return;
+  if (!model.recognitionLanguages.includes(requested))
+    throw new Error("UNSUPPORTED_LANGUAGE");
+}
+
+export function parseWhisperProgress(log: string): number | undefined {
+  const matches = [...log.matchAll(/progress\s*=\s*(\d{1,3})\s*%/gi)];
+  if (!matches.length) return undefined;
+  const n = Number(matches[matches.length - 1][1]);
+  if (!Number.isFinite(n) || n < 0 || n > 100) return undefined;
+  return n / 100;
+}
+
 export function gpuSpeechAvailable(status: number | null, log: string): boolean {
   return (
     status === 0 &&
@@ -95,11 +123,37 @@ export function transcribeSource(
   mode: "auto" | "cpu" | "gpu" = "auto",
   cpuThreads = 2,
 ): Transcript {
+  assertRecognitionLanguage(model, requested);
   if (model.executor === "catalog-test")
     return catalogTestSpeech(source, model.path, requested);
   if (model.executor === "whisper.cpp")
     return whisperCppSpeech(source, model.path, requested, whisperCpp, mode, cpuThreads);
   throw new Error("EXECUTOR_UNAVAILABLE");
+}
+
+export function transcribeSourceAsync(
+  source: string,
+  model: InstalledModel,
+  requested: string,
+  whisperCpp?: string,
+  mode: "auto" | "cpu" | "gpu" = "auto",
+  cpuThreads = 2,
+  onProgress?: (progress: number) => void,
+): Promise<Transcript> {
+  assertRecognitionLanguage(model, requested);
+  if (model.executor === "catalog-test")
+    return Promise.resolve(catalogTestSpeech(source, model.path, requested));
+  if (model.executor === "whisper.cpp")
+    return whisperCppSpeechAsync(
+      source,
+      model.path,
+      requested,
+      whisperCpp,
+      mode,
+      cpuThreads,
+      onProgress,
+    );
+  return Promise.reject(new Error("EXECUTOR_UNAVAILABLE"));
 }
 
 function catalogTestSpeech(
@@ -135,6 +189,53 @@ function catalogTestSpeech(
   return { language, text, cues };
 }
 
+function whisperArgs(
+  source: string,
+  modelPath: string,
+  requested: string,
+  mode: "auto" | "cpu" | "gpu",
+  cpuThreads: number,
+  printProgress: boolean,
+) {
+  const args = [
+    "-m",
+    modelPath,
+    "-f",
+    source,
+    "-oj",
+    "-t",
+    String(cpuThreads),
+  ];
+  if (printProgress) args.push("-pp");
+  else args.push("-np");
+  if (mode === "cpu") args.push("-ng");
+  if (requested && requested !== "auto") args.push("-l", requested);
+  else args.push("-l", "auto");
+  return args;
+}
+
+function assertGpuSpeech(
+  source: string,
+  modelPath: string,
+  exe: string,
+  cpuThreads: number,
+) {
+  // -np hides the GPU-backend line this mode requires.
+  const probe = spawnSync(
+    exe,
+    ["-m", modelPath, "-f", source, "-d", "1", "-nt", "-t", String(cpuThreads)],
+    { timeout: 60000, windowsHide: true, encoding: "utf8", maxBuffer: 4 * 1024 * 1024 },
+  );
+  if (!gpuSpeechAvailable(probe.status, `${probe.stderr || ""}\n${probe.stdout || ""}`))
+    throw Error("GPU_UNAVAILABLE");
+}
+
+function readWhisperOutput(source: string, requested: string): Transcript {
+  const output = source + ".json";
+  if (!existsSync(output)) throw new Error("EMPTY_TRANSCRIPT");
+  return parseWhisperJson(JSON.parse(readFileSync(output, "utf8")), requested);
+}
+
 function whisperCppSpeech(
   source: string,
   modelPath: string,
@@ -144,28 +245,61 @@ function whisperCppSpeech(
   cpuThreads = 2,
 ): Transcript {
   const exe = bin || "whisper-cli";
-  const args = ["-m", modelPath, "-f", source, "-oj", "-np", "-t", String(cpuThreads)];
-  if (mode === "cpu") args.push("-ng");
-  if (mode === "gpu") {
-    // -np hides the GPU-backend line this mode requires.
-    const probe = spawnSync(
-      exe,
-      ["-m", modelPath, "-f", source, "-d", "1", "-nt", "-t", String(cpuThreads)],
-      { timeout: 60000, windowsHide: true, encoding: "utf8", maxBuffer: 4 * 1024 * 1024 },
-    );
-    if (!gpuSpeechAvailable(probe.status, `${probe.stderr || ""}\n${probe.stdout || ""}`))
-      throw Error("GPU_UNAVAILABLE");
-  }
-  if (requested && requested !== "auto") args.push("-l", requested);
-  else args.push("-l", "auto");
-  execFileSync(exe, args, {
+  if (mode === "gpu") assertGpuSpeech(source, modelPath, exe, cpuThreads);
+  execFileSync(exe, whisperArgs(source, modelPath, requested, mode, cpuThreads, false), {
     timeout: 3600000,
     windowsHide: true,
     stdio: "ignore",
   });
-  const output = source + ".json";
-  if (!existsSync(output)) throw new Error("EMPTY_TRANSCRIPT");
-  return parseWhisperJson(JSON.parse(readFileSync(output, "utf8")), requested);
+  return readWhisperOutput(source, requested);
+}
+
+function whisperCppSpeechAsync(
+  source: string,
+  modelPath: string,
+  requested: string,
+  bin: string | undefined,
+  mode: "auto" | "cpu" | "gpu",
+  cpuThreads: number,
+  onProgress?: (progress: number) => void,
+): Promise<Transcript> {
+  const exe = bin || "whisper-cli";
+  if (mode === "gpu") assertGpuSpeech(source, modelPath, exe, cpuThreads);
+  return new Promise((resolve, reject) => {
+    const child = spawn(
+      exe,
+      whisperArgs(source, modelPath, requested, mode, cpuThreads, true),
+      { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] },
+    );
+    let log = "";
+    const onData = (buf: Buffer) => {
+      log += buf.toString();
+      const progress = parseWhisperProgress(log);
+      if (progress !== undefined) onProgress?.(progress);
+    };
+    child.stdout?.on("data", onData);
+    child.stderr?.on("data", onData);
+    const timer = setTimeout(() => {
+      child.kill();
+      reject(new Error("TRANSCRIBE_FAILED"));
+    }, 3600000);
+    child.on("error", (e) => {
+      clearTimeout(timer);
+      reject(e);
+    });
+    child.on("close", (status) => {
+      clearTimeout(timer);
+      if (status !== 0) {
+        reject(new Error("TRANSCRIBE_FAILED"));
+        return;
+      }
+      try {
+        resolve(readWhisperOutput(source, requested));
+      } catch (e) {
+        reject(e);
+      }
+    });
+  });
 }
 
 export function parseWhisperJson(raw: any, requested = "auto"): Transcript {

@@ -54,6 +54,10 @@ process.on("message", (m: any) => {
       workerData: m,
     });
     worker.on("message", (result) => {
+      if (result.type === "progress") {
+        process.send?.(result);
+        return;
+      }
       process.send?.(result, undefined, undefined, () =>
         stop(result.type === "failed" ? 1 : 0),
       );

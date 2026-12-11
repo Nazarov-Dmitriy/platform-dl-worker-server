@@ -163,6 +163,7 @@ export const bundledCatalog: ModelEntry[] = [
     license: "MIT",
     descriptionSource:
       "https://github.com/openai/whisper/blob/main/whisper/tokenizer.py",
+    operations: ["media.transcribe", "media.subtitles"],
   },
   {
     id: "whisper-cpp-small",
@@ -185,6 +186,7 @@ export const bundledCatalog: ModelEntry[] = [
     license: "MIT",
     descriptionSource:
       "https://github.com/openai/whisper/blob/main/whisper/tokenizer.py",
+    operations: ["media.transcribe", "media.subtitles"],
   },
   ...(JSON.parse(
     readFileSync(

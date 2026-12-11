@@ -95,11 +95,27 @@ function readinessPhase(entry) {
   if (!entry) return "stopped";
   return entry.ok ? "idle" : "error";
 }
+function speechWanted() {
+  return $("taskSpeech").checked || $("taskSubs").checked;
+}
+function recognitionActive(view = current.models) {
+  return !!view?.installed?.some((m) => m.state === "ACTIVE" && m.purpose === "RECOGNITION");
+}
+function paintSpeechState(view = current.models) {
+  const whisperOk = savedReadiness.speech?.ok;
+  const wanted = speechWanted();
+  const active = recognitionActive(view);
+  paintDot("chipSpeech", SpeechStatus.chipPhase({ whisperOk, recognitionActive: active, wanted }));
+  const line = $("speechReadyLine");
+  if (line) line.textContent = SpeechStatus.readyLine({ whisperOk, recognitionActive: active, wanted });
+  const chip = $("speechChip");
+  if (chip) chip.setAttribute("aria-label", line ? line.textContent : "Распознавание речи");
+}
 function drawReadiness() {
   drawCapabilityReadiness("video", savedReadiness.video);
   drawCapabilityReadiness("speech", savedReadiness.speech);
   paintDot("chipVideo", readinessPhase(savedReadiness.video));
-  paintDot("chipSpeech", readinessPhase(savedReadiness.speech));
+  paintSpeechState();
   drawGenerationReadiness();
   drawDependencyInstallHints();
 }
@@ -139,13 +155,13 @@ function refreshSpeechBuild() {
   if (!hint) return;
   if (whisperBuild === "cuda")
     hint.textContent =
-      "Установлен движок с CUDA. «Авто» использует видеокарту NVIDIA, «Процессор» работает на CPU.";
+      "Установлен движок с CUDA. «Авто» и «Видеокарта» используют NVIDIA, «Процессор» работает на CPU.";
   else if (whisperBuild === "metal")
     hint.textContent =
-      "Установлен движок с Metal. «Авто» использует графическое ядро Apple Silicon, «Процессор» работает на CPU.";
+      "Установлен движок с Metal. «Авто» и «Видеокарта» используют графическое ядро Apple, «Процессор» работает на CPU.";
   else if (whisperBuild === "cpu")
     hint.textContent =
-      "Установлен CPU-движок. Ускорение на видеокарте недоступно — используйте «Авто» или «Процессор».";
+      "Установлен CPU-движок. «Видеокарта» недоступна — это не готовая GPU-функция. Используйте «Авто» или «Процессор».";
 }
 function setCapabilityReadiness(key, entry) {
   savedReadiness[key] = entry;
@@ -273,13 +289,7 @@ $("autostart").onchange = () => {
     }
   });
 };
-const stages = {
-  GENERATING: "Генерация изображения", WAITING_SOURCE: "Ожидаем доступ к исходному файлу", DOWNLOADING: "Скачивание исходного файла",
-  TRANSCODING: "Обработка видео", TRANSCRIBING: "Распознавание речи",
-  TRANSLATING: "Перевод", UPLOADING: "Загрузка результата",
-  WAITING_UPLOAD: "Ожидаем разрешение на загрузку",
-  WAITING_PUBLICATION: "Подтверждение результата",
-};
+const stages = SpeechStatus.jobStages;
 function drawJobs(jobs = []) {
   const rows = jobs.map(job => {
     const row = document.createElement("tr");
@@ -397,7 +407,11 @@ function draw(status) {
     ? "Применить после текущих заданий"
     : "Сохранить настройки обработки";
   const audioGpu = processingForm.querySelector('input[name="audioMode"][value="gpu"]');
-  if (audioGpu) audioGpu.disabled = locked || (whisperBuild && whisperBuild !== "cuda");
+  if (audioGpu) {
+    const gpuOk = SpeechStatus.gpuAllowed(whisperBuild);
+    audioGpu.disabled = locked || !gpuOk;
+    if (!gpuOk && audioGpu.checked && !locked) processingForm.elements.audioMode.value = "auto";
+  }
 
   $("pause").disabled = !active || busy || applying || blocked;
   $("stop").disabled = !active || locked;
@@ -412,19 +426,22 @@ function draw(status) {
 // subtitle work here, and nothing on this screen would say why.
 function warnAboutModels(view) {
   const warn = $("modelsWarn");
+  paintSpeechState(view);
   if (!view) {
     warn.hidden = true;
     return;
   }
   const active = (purpose) =>
     view.installed.some((m) => m.state === "ACTIVE" && m.purpose === purpose);
+  const tasks = chosenTasks();
   const missing = [];
-  if (!active("RECOGNITION")) missing.push("распознавание речи");
-  if (!active("TRANSLATION")) missing.push("перевод");
+  if ((tasks.includes("speech") || tasks.includes("subs")) && !active("RECOGNITION"))
+    missing.push("распознавание речи");
+  if (tasks.includes("subs") && !active("TRANSLATION")) missing.push("перевод");
   warn.hidden = missing.length === 0;
   warn.textContent = missing.length
     ? "Сервер не пришлёт сюда " + missing.join(" и ") +
-      ": нет рабочей модели. Откройте «Модели»."
+      ": нет рабочей модели. Пока это не выпущенная функция на этом компьютере. Откройте «Модели»."
     : "";
 }
 
@@ -434,7 +451,7 @@ function warnAboutModels(view) {
 const modelGroups = [
   { purpose: "GENERATION", title: "Генерация изображений", tasks: ["generation"], hint: "Выберите по ресурсам компьютера. Выберите рабочую модель; готовые модели будут доступны подключённым сайтам." },
   { purpose: "RECOGNITION", title: "Распознавание речи", tasks: ["speech", "subs"],
-    hint: "Нужна одна. Выберите, какой работать." },
+    hint: "Нужна одна активная модель. Без неё расшифровка не считается доступной. Это текст оригинала, не субтитры." },
   { purpose: "TRANSLATION", title: "Перевод", tasks: ["subs"],
     hint: "Нужна одна. Без неё субтитры не соберутся." },
 ];

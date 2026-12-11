@@ -32,7 +32,9 @@ import {
   cuesToVtt,
   gpuSpeechAvailable,
   nllbLanguage,
+  parseWhisperProgress,
   selectRecognition,
+  transcribeContentTypeAllowed,
   transcribeSource,
   translateCues,
 } from "../speech.js";
@@ -372,6 +374,20 @@ test("recognition languages come from the Whisper tokenizer list", () => {
   assert.ok(whisperLanguages.length > 90);
   assert.equal(new Set(whisperLanguages).size, whisperLanguages.length);
 });
+test("transcription accepts audio containers and rejects subtitles", () => {
+  assert.equal(transcribeContentTypeAllowed("audio/mpeg"), true);
+  assert.equal(transcribeContentTypeAllowed("audio/ogg; codecs=opus"), true);
+  assert.equal(transcribeContentTypeAllowed("video/webm"), true);
+  assert.equal(transcribeContentTypeAllowed("text/vtt"), false);
+  assert.equal(transcribeContentTypeAllowed("image/png"), false);
+  assert.equal(
+    parseWhisperProgress(
+      "whisper_print_progress_callback: progress =  40%\nprogress = 75%",
+    ),
+    0.75,
+  );
+  assert.equal(parseWhisperProgress("ggml_cuda_init: found 1 CUDA devices"), undefined);
+});
 test("catalog-test speech returns original text without translation", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "speech-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -414,6 +430,7 @@ test("catalog-test speech returns original text without translation", (t) => {
   assert.equal(out.text, "Hello from catalog test.");
   assert.equal(out.text.includes("Привет"), false);
   assert.match(cuesToVtt(out.cues), /WEBVTT/);
+  assert.throws(() => transcribeSource(source, picked, "xx"), /UNSUPPORTED_LANGUAGE/);
   const ru = translateCues(out.cues, "en", "ru", {
     ...model,
     purpose: "TRANSLATION",

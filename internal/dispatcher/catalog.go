@@ -114,6 +114,7 @@ func baseCatalog() []ModelEntry {
 			SHA256:      "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
 			DownloadURL: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.bin",
 			License:     "MIT", DescriptionSource: "https://github.com/openai/whisper/blob/main/whisper/tokenizer.py",
+			Operations:  []string{"media.transcribe", "media.subtitles"},
 		},
 		{
 			ID: "whisper-cpp-small", Revision: "ggml-small-hf-5359861", Executor: "whisper.cpp",
@@ -123,6 +124,7 @@ func baseCatalog() []ModelEntry {
 			SHA256:      "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
 			DownloadURL: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small.bin",
 			License:     "MIT", DescriptionSource: "https://github.com/openai/whisper/blob/main/whisper/tokenizer.py",
+			Operations:  []string{"media.transcribe", "media.subtitles"},
 		},
 	}
 	raw, err := contracts.Files.ReadFile("generation-catalog.json")

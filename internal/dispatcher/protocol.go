@@ -444,6 +444,11 @@ func (v *Validator) Request(raw []byte) (JobRequest, []byte, string, error) {
 	}
 	var params subtitleParams
 	_ = json.Unmarshal(r.Params, &params)
+	if r.Type == "media.transcribe" {
+		if e := validateTranscribeRequest(r); e != nil {
+			return r, nil, "", e
+		}
+	}
 	if r.Type == "media.subtitles" && strings.EqualFold(params.Input, "vtt") {
 		if e := validateVttTranslateRequest(r, params); e != nil {
 			return r, nil, "", e

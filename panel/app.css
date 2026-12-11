@@ -1051,8 +1051,14 @@ section[data-panel="sites"] hr {
   .option-list {
     grid-template-columns: 1fr;
   }
+  .option-list .check-field {
+    min-height: 44px;
+  }
   .form-actions .button {
     width: 100%;
+  }
+  .error-details {
+    max-width: 100%;
   }
 }
 

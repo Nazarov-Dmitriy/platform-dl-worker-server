@@ -184,7 +184,11 @@ function renderJobs(target, jobs, hasSite) {
     target,
     ["Задание", "Статус", "Прогресс", "Обновлено", "Подробности"],
     jobs.map((j) => [
-      titleCell(operations[j.type] || j.type, j.id, "file"),
+      titleCell(
+        operations[j.type] || j.type,
+        [SpeechStatus.jobStages[j.stage], j.id].filter(Boolean).join(" · "),
+        "file",
+      ),
       badge(...(statuses[j.status] || [j.status, ""])),
       meter(j.progress == null ? null : j.progress * 100),
       date(j.updatedAt),
@@ -491,6 +495,7 @@ const auditLabels = {
  DIAGNOSTICS_BACKUP:"Создана копия журнала ошибок",
 };
 const jobErrorLabels = {
+ ...SpeechStatus.errorLabels,
  SOURCE_GRANT_TIMEOUT:"Сайт не выдал ссылку на исходный файл. Проверьте доступность и разрешённый адрес хранилища.",
  UPLOAD_GRANT_TIMEOUT:"Сайт не выдал разрешение на загрузку результата.",
  WAIT_TIMEOUT:"Обработчик не получил ответ за отведённое время.",

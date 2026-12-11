@@ -10,6 +10,7 @@
     <title>Worker Processor</title>
     <link rel="stylesheet" href="app.css" />
     <script defer src="model-compatibility.js"></script>
+    <script defer src="speech-status.js"></script>
     <script defer src="renderer.js"></script>
   </head>
   <body>
@@ -32,12 +33,13 @@
           <span class="status-chip"><span id="chipSite" class="ci-dot" data-phase="stopped"></span>Подключение</span>
           <span class="status-chip"><span id="chipCi" class="ci-dot" data-phase="stopped"></span>Сборки GitHub</span>
           <span class="status-chip"><span id="chipVideo" class="ci-dot" data-phase="stopped"></span>Видео</span>
-          <span class="status-chip"><span id="chipSpeech" class="ci-dot" data-phase="stopped"></span>Аудио</span>
+          <span class="status-chip" id="speechChip" aria-label="Распознавание речи"><span id="chipSpeech" class="ci-dot" data-phase="stopped"></span>Речь</span>
         </div>
         <section class="summary" aria-live="polite">
           <h2>На этом компьютере</h2>
           <span id="activity" hidden>Заданий в работе: 0</span>
           <span id="workState">Обработчик не запущен</span>
+          <span id="speechReadyLine" class="hint">Проверьте готовность распознавания речи.</span>
           <span id="detail">Готов к настройке подключения</span>
         </section>
         <div class="actions dashboard-actions">
@@ -100,7 +102,7 @@
           <h2>Что обрабатывать на этом компьютере</h2>
           <p class="hint">Отметьте задачи — ниже останутся только подходящие модели.</p>
           <div class="tasks">
-            <label class="task-row"><input type="checkbox" id="taskSpeech" checked><span><b>Распознавание речи</b><br><span class="hint">Звук в текст. Нужна одна модель распознавания.</span></span></label>
+            <label class="task-row"><input type="checkbox" id="taskSpeech" checked><span><b>Распознавание речи</b><br><span class="hint">Сплошной текст оригинала. Не субтитры и не перевод. Нужна активная модель.</span></span></label>
             <label class="task-row"><input type="checkbox" id="taskSubs"><span><b>Субтитры</b><br><span class="hint">Распознавание плюс перевод. Нужны обе модели сразу.</span></span></label>
             <label class="task-row"><input type="checkbox" id="taskGeneration"><span><b>Генерация изображений</b><br><span class="hint">Генерация по описанию; поддержка референса зависит от выбранной модели.</span></span></label>
           </div>
@@ -275,7 +277,7 @@
               <label><input type="radio" name="audioMode" value="cpu">Процессор</label>
               <label><input type="radio" name="audioMode" value="gpu">Видеокарта</label>
             </div>
-            <p class="hint" id="speechModeHint">Авто использует ускорение установленного движка. Для GeForce нужна сборка whisper.cpp с CUDA, на Apple Silicon — сборка с Metal. Подготовка аудиофайла выполняется на CPU.</p>
+            <p class="hint" id="speechModeHint">Авто использует ускорение установленного движка. «Видеокарта» доступна для CUDA и Metal. CPU-сборка не выдаёт GPU за готовую функцию. Подготовка аудио выполняется на CPU.</p>
             <div id="speechReadiness" class="readiness" hidden>
               <p class="hint" id="speechReadinessMessage"></p>
               <div class="actions">

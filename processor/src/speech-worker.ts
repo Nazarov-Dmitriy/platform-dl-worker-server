@@ -3,7 +3,7 @@ import { parentPort, workerData } from "node:worker_threads";
 import {
   extractAudio,
   nllbLanguage,
-  transcribeSource,
+  transcribeSourceAsync,
   translateCues,
   wavPath,
 } from "./speech.js";
@@ -47,8 +47,21 @@ try {
         throw new Error("INSUFFICIENT_DISK");
       input = wavPath(w.dir);
       extractAudio(w.ffmpeg, w.source, input, w.cpuThreads || 2);
+      parentPort!.postMessage({ type: "progress", progress: 0.05 });
     }
-    result = transcribeSource(input, w.model, w.requested, w.whisperCpp, w.audioMode || "auto", w.cpuThreads || 2);
+    result = await transcribeSourceAsync(
+      input,
+      w.model,
+      w.requested,
+      w.whisperCpp,
+      w.audioMode || "auto",
+      w.cpuThreads || 2,
+      (progress) =>
+        parentPort!.postMessage({
+          type: "progress",
+          progress: w.model.executor === "whisper.cpp" ? 0.05 + progress * 0.95 : progress,
+        }),
+    );
   } else if (w.operation === "translate") {
     if (w.model.executor === "transformers-js") {
       const { env, pipeline } = await import("@huggingface/transformers");

@@ -609,15 +609,22 @@ func validateManifest(req JobRequest, art Artifact) error {
 	if req.Type == "media.transcribe" {
 		found := false
 		for _, f := range art.Manifest.Files {
-			if f.Kind == "TRANSCRIPT" {
-				found = true
+			if f.Kind != "TRANSCRIPT" {
+				return problem(400, "INVALID_REQUEST", "Transcribe artifacts cannot include video or subtitle files")
 			}
+			if f.ContentType != "text/plain" {
+				return problem(400, "INVALID_REQUEST", "Transcript file must be text/plain")
+			}
+			found = true
 		}
 		if !found {
 			return problem(400, "INVALID_REQUEST", "Transcribe artifacts need a transcript file")
 		}
 		ok := false
 		for _, step := range art.Manifest.Steps {
+			if step.Name == "subtitles" && step.Status == "SUCCEEDED" {
+				return problem(400, "INVALID_REQUEST", "Transcribe artifacts cannot include subtitle steps")
+			}
 			if step.Name == "transcript" && step.Status == "SUCCEEDED" {
 				ok = true
 			}

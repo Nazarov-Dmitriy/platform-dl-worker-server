@@ -2,7 +2,9 @@
 
 Этап 7, 2026-10-13. Node.js 22.12+ (закреплено в package.json engines и образе тестов
 `node:22.19.0-bookworm-slim`). Без `ffmpeg`/`ffprobe` нет media.transcode.
-`media.transcribe` появляется после ACTIVE модели распознавания.
+`media.transcribe` появляется после ACTIVE модели распознавания (каталог
+`purpose=RECOGNITION`, не номер релиза). Источник — аудио FILE; результат только
+`transcript.txt`, без дорожек перевода.
 `media.subtitles` с `inputKinds=video` — после ASR; `inputKinds=vtt` — после ACTIVE
 модели перевода, без ffmpeg/whisper. Видео-ветка `media.subtitles` по-прежнему
 требует распознавание.

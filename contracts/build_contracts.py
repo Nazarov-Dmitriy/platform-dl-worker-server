@@ -740,6 +740,16 @@ def build():
     changed = deepcopy(job); changed["type"] = "media.subtitles"; changed["params"] = subtitles
     changed["source"] = {**job["source"], "role": "PUBLISHED_MEDIA", "contentType": "text/vtt"}
     semantic_bad("video-subtitles-vtt-source", "JobRequest", changed)
+    audio_job = {**job, "type": "media.transcribe", "params": speech,
+                 "source": {**job["source"], "role": "PUBLISHED_MEDIA", "contentType": "audio/mpeg"}}
+    changed = deepcopy(audio_job); changed["source"]["contentType"] = "text/vtt"
+    semantic_bad("transcribe-vtt-source", "JobRequest", changed)
+    hls_files = [{"path": "index.m3u8", "objectName": "uploads/index.m3u8", "bytes": 10, "sha256": "b" * 64}]
+    changed = deepcopy(audio_job)
+    changed["source"] = {**audio_job["source"], "kind": "HLS", "files": hls_files, "bytes": 10,
+                         "sha256": sha256(canonical(sorted(hls_files, key=lambda p: p["path"]))).hexdigest(),
+                         "contentType": "application/vnd.apple.mpegurl"}
+    semantic_bad("transcribe-hls-source", "JobRequest", changed)
     changed = deepcopy(view); changed["status"] = "SUCCEEDED"
     semantic_bad("success-with-failed-step", "JobView", changed)
     changed = deepcopy(grant); changed["links"].append(deepcopy(changed["links"][0]))

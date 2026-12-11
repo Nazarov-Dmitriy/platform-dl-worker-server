@@ -832,7 +832,7 @@ test(
         revision: randomUUID(),
         bytes: source.length,
         sha256: createHash("sha256").update(source).digest("hex"),
-        contentType: "application/json",
+        contentType: "audio/mpeg",
         role: "PUBLISHED_MEDIA",
         kind: "FILE",
       },

@@ -6,10 +6,11 @@
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>Панель управления · Worker</title>
     <script src="/panel/theme.js?v=4"></script>
-    <link rel="stylesheet" href="/panel/app.css?v=12" />
+    <link rel="stylesheet" href="/panel/app.css?v=13" />
     <script defer src="/panel/common.js?v=6"></script>
     <script defer src="/panel/model-compatibility.js?v=6"></script>
-    <script defer src="/panel/render.js?v=10"></script>
+    <script defer src="/panel/speech-status.js?v=1"></script>
+    <script defer src="/panel/render.js?v=11"></script>
     <script defer src="/panel/errors.js?v=4"></script>
     <script defer src="/panel/app.js?v=10"></script>
 </head>
@@ -179,8 +180,9 @@
                       class="check-field"><input type="checkbox" name="subtitles" />Субтитры</label><label class="check-field"><input type="checkbox" name="generate" />Генерация изображений</label><label class="check-field"><input type="checkbox" name="diagnostics" />Сбор ошибок</label>
                   </div>
                 </fieldset>
-                <p class="caption">Сайт сможет заказывать только отмеченные виды работ. «Сбор ошибок» — приём журнала,
-                  не media-задание. Изменение действует сразу, текущие задания не отменяются, токен не отзывается.</p>
+                <p class="caption">Сайт сможет заказывать только отмеченные виды работ. «Распознавание речи» — сплошной
+                  текст оригинала, не субтитры и не перевод. «Сбор ошибок» — приём журнала, не media-задание. Изменение
+                  действует сразу, текущие задания не отменяются, токен не отзывается.</p>
                 <div class="form-actions pb-12">
                   <button class="button primary" type="submit">Сохранить операции</button>
                 </div>

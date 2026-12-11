@@ -94,8 +94,7 @@
         },
         "revision": {
           "type": "string",
-          "minLength": 1,
-          "maxLength": 64
+          "format": "uuid"
         },
         "bytes": {
           "type": "integer",
@@ -351,10 +350,7 @@
       "type": "object",
       "properties": {
         "input": {
-          "enum": ["vtt", "VTT"]
-        },
-        "includeOriginal": {
-          "type": "boolean"
+          "const": "vtt"
         },
         "sourceLanguage": {
           "type": "string",

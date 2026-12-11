@@ -47,6 +47,7 @@ import {
   cuesToVtt,
   selectRecognition,
   selectTranslation,
+  transcribeContentTypeAllowed,
   writeUtf8,
   type Cue,
   type Transcript,
@@ -724,6 +725,17 @@ export class Agent {
         false,
         true,
       );
+    if (
+      job.type === "media.transcribe" &&
+      (job.source?.kind !== "FILE" ||
+        !transcribeContentTypeAllowed(job.source.contentType))
+    )
+      throw new TransferError(
+        "UNSUPPORTED_SOURCE",
+        "Transcription needs an audio FILE",
+        false,
+        true,
+      );
     if (!r.lease.valid())
       throw new TransferError("LEASE_EXPIRED", "Lease expired", false, true);
     const dir = createAttemptDir(
@@ -878,10 +890,11 @@ export class Agent {
       steps.push({ name: "video", status: "SUCCEEDED" });
     }
     const speechParams =
-      job.params?.subtitles?.speech || job.params?.speech || job.params || {};
+      job.type === "media.transcribe"
+        ? job.params || {}
+        : job.params?.subtitles?.speech || job.params?.speech || {};
     const wantSubs =
       job.type === "media.subtitles" ||
-      job.type === "media.transcribe" ||
       job.params?.subtitles ||
       job.params?.includeOriginal ||
       job.params?.targetLanguages;
@@ -986,6 +999,13 @@ export class Agent {
         0,
         r.lease,
         (m) => {
+          if (m.type === "progress" && !r.ending && r.lease.valid()) {
+            r.stage = "TRANSCRIBING";
+            r.progress = 0.1 + Math.min(0.7, (m.progress || 0) * 0.7);
+            r.activity++;
+            r.lastProgress = Date.now();
+            return;
+          }
           if (m.type === "speech-result" && !r.ending && r.lease.valid()) {
             settled = true;
             r.activity++;
@@ -1094,16 +1114,18 @@ export class Agent {
     steps: any[],
     speechParams: any,
   ) {
-    const nested = job.params?.subtitles;
+    const nested = job.type === "media.transcribe" ? undefined : job.params?.subtitles;
     const includeOriginal = Boolean(
-      job.params?.includeOriginal ?? nested?.includeOriginal,
+      job.type !== "media.transcribe" &&
+        (job.params?.includeOriginal ?? nested?.includeOriginal),
     );
-    const targets: string[] = [
-      ...(job.params?.targetLanguages || nested?.targetLanguages || []),
-    ];
+    const targets: string[] =
+      job.type === "media.transcribe"
+        ? []
+        : [...(job.params?.targetLanguages || nested?.targetLanguages || [])];
     if (job.type === "media.transcode" && !includeOriginal && !targets.length)
       return;
-    r.stage = "TRANSCRIBING";
+    r.stage = job.type === "media.transcribe" ? "ANALYZING" : "TRANSCRIBING";
     let transcript: Transcript;
     try {
       if (!this.hasRecognition()) throw new Error("MODEL_NOT_INSTALLED");
@@ -1136,7 +1158,11 @@ export class Agent {
       const err = {
         code,
         message: "Speech recognition failed",
-        permanent: code === "MODEL_NOT_INSTALLED",
+        permanent: [
+          "MODEL_NOT_INSTALLED",
+          "UNSUPPORTED_LANGUAGE",
+          "UNSUPPORTED_SOURCE",
+        ].includes(code),
       };
       if (job.type === "media.transcode") {
         for (const lang of targets)
@@ -1378,7 +1404,12 @@ export class Agent {
       renewalId: id,
       stage: r.attempt.awaitingPublication
         ? "WAITING_PUBLICATION"
-        : r.stage || (r.executor ? "TRANSCODING" : "WAITING_SOURCE"),
+        : r.stage ||
+          ((r.job || r.attempt.job)?.type === "media.transcribe"
+            ? "TRANSCRIBING"
+            : r.executor
+              ? "TRANSCODING"
+              : "WAITING_SOURCE"),
       progress: r.progress,
       activitySequence: r.activity,
       steps: [],

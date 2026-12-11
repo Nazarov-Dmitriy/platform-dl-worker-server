@@ -51,6 +51,11 @@ def semantic(definition, value):
         semantic("Manifest", value["manifest"])
         assert sha256(canonical(value["manifest"])).hexdigest() == value["manifestSha256"], "Manifest hash mismatch"
     elif definition == "JobRequest":
+        if value["type"] == "media.transcribe":
+            assert value["source"]["kind"] == "FILE", "Transcription needs a FILE source"
+            assert value["source"].get("contentType") != "text/vtt", "Transcription cannot use a VTT source"
+            assert "targetLanguages" not in value["params"], "Transcription cannot request translation"
+            assert "subtitles" not in value["params"], "Transcription cannot mix subtitle parameters"
         if value["type"] == "media.subtitles" and value["params"].get("input") == "vtt":
             assert value["params"]["sourceLanguage"] != "auto", "VTT translation cannot autodetect language"
             assert value["params"]["sourceLanguage"] not in value["params"]["targetLanguages"], "Source language cannot be a translation target"
