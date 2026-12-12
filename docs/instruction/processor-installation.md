@@ -58,31 +58,30 @@ EnvironmentFile с правами 600. Для работы после выход
 
 ## macOS: сборка и запуск
 
-Пошагово выполняются на Mac (Apple Silicon, macOS 13+). Node.js 22 и Homebrew нужны
-только для сборки и первой установки зависимостей.
+Сборка выполняется на Mac с Apple Silicon и macOS 13 или новее. Для сборки нужен
+Node.js 22.12 или новее, а Homebrew используется для установки FFmpeg и whisper-cli.
 
-1. В `processor/` выполнить `npm ci` и `npm run desktop:dist`. Сборка идёт с ad-hoc
-   подписью (`mac.identity: "-"`, `hardenedRuntime: false`, `timestamp: none`, без
-   нотарификации): сертификат Apple Developer на этом шаге не нужен. Результат —
+1. В `processor/` выполнить `npm ci` и `npm run desktop:dist`. Обычная локальная
+   сборка автоматически получает ad-hoc подпись. Сертификат Apple Developer,
+   учётные данные Apple и нотарификация для этого не нужны. Результат —
    `releases/macos/` (`.dmg`, `mac-arm64/Worker Processor.app`).
 2. Запуск без установки: открыть `releases/macos/mac-arm64/Worker Processor.app`
    напрямую. Папку `.app` не разбирать; переносить целиком.
-3. Установка из `.dmg`: перетащить Worker Processor в «Программы» и открыть. Если
-   macOS пишет, что разработчик не подтверждён, разрешить один раз:
-   правой кнопкой → «Открыть» → «Открыть», либо
-   `xattr -dr com.apple.quarantine "/Applications/Worker Processor.app"`.
+3. Установка из `.dmg`: перетащить Worker Processor в «Программы» и открыть.
+   Если macOS блокирует запуск вашей локальной сборки, после попытки открытия
+   используйте «Системные настройки» → «Конфиденциальность и безопасность» →
+   «Всё равно открыть». [Инструкция Apple](https://support.apple.com/ru-ru/102445).
 
-Ad-hoc подпись действует локально и не подтверждает приложение для других
-пользователей: на чужом Mac скачанный `.dmg` потребует того же разрешения.
-Для раздачи без предупреждений нужен Developer ID и нотарификация: сертификат
-устанавливается в связку ключей Mac, а сборка запускается с `MAC_SIGN=developer`
-(если в связке есть `Developer ID Application`) и переменными `APPLE_ID`,
-`APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID`. Скрипт `processor/scripts/release.mjs`
-сам это определяет и не подставляет ad-hoc, когда сертификат доступен.
+Для распространения установите сертификат `Developer ID Application` в связку
+ключей Mac и запустите `MAC_SIGN=developer npm run desktop:dist` с учётными
+данными нотарификации. Поддерживаются `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`
+и `APPLE_TEAM_ID`, либо `APPLE_API_KEY`, `APPLE_API_KEY_ID` и `APPLE_API_ISSUER`,
+либо `APPLE_KEYCHAIN_PROFILE`. Перед упаковкой DMG скрипт проверяет подпись
+приложения и прикреплённый билет нотарификации. Ошибка любой проверки останавливает сборку.
 
 Обновление сборки: закрыть Worker через «Выйти», пересобрать, заменить `.app`
 целиком; настройки и токен остаются в `~/Library/Application Support/Worker Processor`.
-Первый запуск без подписи после скачивания новой сборки снова потребует разрешения.
+При запуске скачанной ad-hoc сборки macOS может снова запросить разрешение.
 
 Проверка подписи после сборки: `codesign --verify --deep --strict --verbose=2
 "releases/macos/mac-arm64/Worker Processor.app"` и

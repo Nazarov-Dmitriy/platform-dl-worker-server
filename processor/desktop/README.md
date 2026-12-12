@@ -30,9 +30,9 @@
 включённый по умолчанию hardenedRuntime отклоняет фреймворки Electron по library
 validation, а метка времени без сертификата Apple недоступна. Сертификат
 Apple Developer для личного использования не нужен: приложение запускается локально.
-Если в связке ключей есть `Developer ID Application` или заданы `CSC_LINK`/`CSC_NAME`
-либо `MAC_SIGN=developer`, ad-hoc не подставляется и сборка ждёт обычного подписания
-с последующей нотарификацией по `APPLE_*` переменным. Подробнее — [инструкция установки](../../docs/instruction/processor-installation.md#macos-сборка-и-запуск).
+Для распространения `MAC_SIGN=developer npm run desktop:dist` требует подпись
+Developer ID Application и нотарификацию. Сборка проверяет подпись и прикреплённый
+билет до упаковки DMG. [Инструкция установки](../../docs/instruction/processor-installation.md#macos-сборка-и-запуск).
 
 Автозапуск использует объекты входа macOS (`app.setLoginItemSettings`). Если macOS
 ещё не разрешила запуск, приложение показывает статус `requires-approval` и просит
