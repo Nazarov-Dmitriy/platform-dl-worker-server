@@ -144,24 +144,6 @@ printf '%s\\n' "$step"
 
 const EXTRACT = String.raw`set -eu
 dir=$1
-diag=$dir/_diag
-runner=$(ls -1t "$diag"/Runner_*.log 2>/dev/null | head -1 || true)
-result=Unknown
-job=
-if test -n "$runner"; then
-  last=$(grep -E 'Job .+ completed with result: ' "$runner" | tail -1 || true)
-  case "$last" in
-    *'result: Succeeded'*) result=Succeeded ;;
-    *'result: Failed'*) result=Failed ;;
-    *'result: Canceled'*) result=Canceled ;;
-    *'result: Cancelled'*) result=Canceled ;;
-  esac
-  job=$(printf '%s\n' "$last" | awk -F 'Job | completed with result:' '{print $2}')
-fi
-printf 'result:%s\n' "$result"
-printf 'job:%s\n' "$job"
-printf -- '---\n'
-if test "$result" != Failed; then exit 0; fi
 python3 - "$dir" <<'PY'
 ` + EXTRACT_PY + "\nPY\n";
 
@@ -348,8 +330,7 @@ class CiRunner extends EventEmitter {
           else if (/Job .* completed/.test(line)) {
             const finished = parseRunnerActivity(line);
             this.update({ phase: "idle", connected: true, busy: false, job: "", message: "Сборка завершена. Ожидаем следующую." });
-            void this.syncJobReports({ result: finished.result, job: finished.job });
-            void this.maybeMaintain(true);
+            void this.finishJobReports(finished);
           }
           else if (/Retrying until reconnected|Failed to connect|Error connecting/.test(line)) this.update({ phase: "connecting", connected: false, message: "Связь с GitHub потеряна. Переподключаемся…" });
         }
@@ -543,8 +524,7 @@ class CiRunner extends EventEmitter {
           this.update({ phase: "busy", connected: true, busy: true, job: activity.job, step: activity.step, message: activityMessage(activity) });
         } else if (activity.completed && this.state.phase === "busy") {
           this.update({ phase: "idle", connected: true, busy: false, job: "", step: "", message: "Сборка завершена. Ожидаем следующую." });
-          void this.syncJobReports({ result: activity.result, job: activity.job });
-          void this.maybeMaintain(true);
+          void this.finishJobReports(activity);
         } else if (activity.mode === "idle") {
           // Safety net: enforce the max-uptime pause even when a completion
           // boundary was never observed in the logs.
@@ -557,6 +537,10 @@ class CiRunner extends EventEmitter {
     const first = setTimeout(tick, 400);
     if (typeof first.unref === "function") first.unref();
   }
+  async finishJobReports(finished = {}) {
+    await this.syncJobReports({ result: finished.result, job: finished.job });
+    await this.maybeMaintain(true);
+  }
   async syncJobReports(hint = {}) {
     const settings = this.activeSettings;
     if (!settings?.reportsDirectory || this.reportBusy) return;
@@ -566,8 +550,9 @@ class CiRunner extends EventEmitter {
     try {
       const extracted = await this.run(command(settings, EXTRACT, [], this.platform), { timeout: 20000, outputLimit: 262144, outputMode: "head" });
       const parsed = parseExtractOutput(extracted?.output || "");
-      const result = hint.result || parsed.result;
-      const job = hint.job || parsed.job;
+      // Extract sees the whole plan: a later Succeeded job must not hide an earlier Failed.
+      const result = parsed.result || hint.result;
+      const job = parsed.job || hint.job;
       this.reportKey = job + ":" + result;
       this.applyReport(settings.reportsDirectory, {
         result,

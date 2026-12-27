@@ -1,9 +1,14 @@
 # Summarize a failed GitHub Actions job from the local runner directory.
 # Reads Maven/checkstyle/surefire and frontend JUnit reports, not Runner.Worker JSON.
+# If a later job of the same plan succeeded, keep the earlier Failed result so
+# reports are written before cleanup and not erased by that success.
 import os
 import re
 import sys
 import xml.etree.ElementTree as ET
+
+PLAN_RE = re.compile(r"for plan ([0-9a-fA-F-]+) job ")
+DONE_RE = re.compile(r"Job (.+?) completed with result: (\w+)")
 
 SKIP_DIRS = {
     ".git",
@@ -222,6 +227,56 @@ def fallback_block_tail(paths):
     return []
 
 
+def latest_runner_log(root):
+    diag = os.path.join(root, "_diag")
+    if not os.path.isdir(diag):
+        return ""
+    logs = []
+    try:
+        names = os.listdir(diag)
+    except OSError:
+        return ""
+    for name in names:
+        if name.startswith("Runner_") and name.endswith(".log"):
+            path = os.path.join(diag, name)
+            if os.path.isfile(path):
+                logs.append(path)
+    if not logs:
+        return ""
+    logs.sort(key=lambda path: os.path.getmtime(path), reverse=True)
+    return logs[0]
+
+
+def plan_outcome(root):
+    path = latest_runner_log(root)
+    if not path:
+        return "Unknown", ""
+    current_plan = ""
+    last_result, last_job, last_plan = "Unknown", "", ""
+    failed_by_plan = {}
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                plan = PLAN_RE.search(line)
+                if plan:
+                    current_plan = plan.group(1)
+                done = DONE_RE.search(line)
+                if not done:
+                    continue
+                last_job = done.group(1).strip()
+                last_result = done.group(2)
+                if last_result == "Cancelled":
+                    last_result = "Canceled"
+                last_plan = current_plan
+                if last_result == "Failed" and current_plan:
+                    failed_by_plan[current_plan] = last_job
+    except OSError:
+        return "Unknown", ""
+    if last_plan and last_plan in failed_by_plan and last_result != "Failed":
+        return "Failed", failed_by_plan[last_plan]
+    return last_result, last_job
+
+
 def summarize(root):
     files = walk_files(root)
     sections = []
@@ -264,7 +319,10 @@ def main():
     root = sys.argv[1] if len(sys.argv) > 1 else ""
     if not root or not os.path.isdir(root):
         return
-    sys.stdout.write(summarize(root))
+    result, job = plan_outcome(root)
+    sys.stdout.write("result:%s\njob:%s\n---\n" % (result, job))
+    if result == "Failed":
+        sys.stdout.write(summarize(root))
 
 
 if __name__ == "__main__":

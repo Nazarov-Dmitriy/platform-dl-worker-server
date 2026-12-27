@@ -189,12 +189,17 @@ test("failed job writes the compressed report and success clears it", async () =
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ci-job-report-"));
   fs.writeFileSync(path.join(dir, "README.md"), "keep\n");
   const child = fakeChild();
+  let extracts = 0;
   const runner = new CiRunner({
     platform: "win32",
     now: () => Date.parse("2026-12-27T13:00:00Z"),
-    run: async spec => spec.args.includes(EXTRACT)
-      ? { code: 0, output: "result:Failed\njob:test\n---\n[ERROR] AvoidStarImport\n" }
-      : ready,
+    run: async spec => {
+      if (!spec.args.includes(EXTRACT)) return ready;
+      extracts += 1;
+      return extracts === 1
+        ? { code: 0, output: "result:Failed\njob:test\n---\n[ERROR] AvoidStarImport\n" }
+        : { code: 0, output: "result:Succeeded\njob:test\n---\n" };
+    },
     spawnProcess: () => child,
   });
   await runner.start({ ...input, reportsDirectory: dir });
@@ -209,10 +214,75 @@ test("failed job writes the compressed report and success clears it", async () =
   assert.equal(fs.existsSync(path.join(dir, REPORT_TXT)), false);
   assert.equal(fs.readFileSync(path.join(dir, "README.md"), "utf8"), "keep\n");
 });
+test("a later successful job keeps the failure report written before cleanup", async () => {
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const path = require("node:path");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ci-job-keep-"));
+  fs.writeFileSync(path.join(dir, "README.md"), "keep\n");
+  const child = fakeChild();
+  const runner = new CiRunner({
+    platform: "win32",
+    now: () => Date.parse("2026-12-27T13:00:00Z"),
+    run: async spec => spec.args.includes(EXTRACT)
+      ? { code: 0, output: "result:Failed\njob:test\n---\n[ERROR] Surefire boom\n" }
+      : ready,
+    spawnProcess: () => child,
+  });
+  await runner.start({ ...input, reportsDirectory: dir });
+  child.stdout.write("Listening for Jobs\n");
+  child.stdout.write("Running job: test\n");
+  child.stdout.write("Job test completed with result: Failed\n");
+  for (let i = 0; i < 40 && !fs.existsSync(path.join(dir, REPORT_TXT)); i++) await new Promise(resolve => setTimeout(resolve, 5));
+  child.stdout.write("Running job: deploy-checks / deploy-checks\n");
+  child.stdout.write("Job deploy-checks / deploy-checks completed with result: Succeeded\n");
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.match(fs.readFileSync(path.join(dir, REPORT_TXT), "utf8"), /Surefire boom/);
+  assert.equal(fs.readFileSync(path.join(dir, "README.md"), "utf8"), "keep\n");
+});
+test("extract treats a later success of the same plan as the earlier failure", () => {
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const path = require("node:path");
+  const { spawnSync } = require("node:child_process");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ci-plan-"));
+  fs.mkdirSync(path.join(dir, "_diag"));
+  fs.writeFileSync(path.join(dir, "_diag", "Runner_test.log"), [
+    "Job request 0 for plan bda6c2a0-f822-852a-a9fe-554a35ecce1f job e490dfef-379c-5434-8dd5-ce4704084444 received.",
+    "WRITE LINE: 2026-12-27 18:08:03Z: Running job: test",
+    "WRITE LINE: 2026-12-27 18:24:43Z: Job test completed with result: Failed",
+    "Job request 0 for plan bda6c2a0-f822-852a-a9fe-554a35ecce1f job 9d900b2d-a2a0-5411-a247-e8a150011feb received.",
+    "WRITE LINE: 2026-12-27 18:24:46Z: Running job: deploy-checks / deploy-checks",
+    "WRITE LINE: 2026-12-27 18:26:17Z: Job deploy-checks / deploy-checks completed with result: Succeeded",
+    "",
+  ].join("\n"));
+  const script = path.join(__dirname, "../desktop/ci-extract.py");
+  let result;
+  if (process.platform === "win32") {
+    const remote = "/tmp/ci-plan-test";
+    const prep = spawnSync("wsl.exe", ["--distribution", "Worker-CI", "--user", "worker", "--exec", "bash", "-lc", "rm -rf " + remote + " && mkdir -p " + remote + "/_diag && cat > " + remote + "/_diag/Runner_test.log"], {
+      encoding: "utf8",
+      windowsHide: true,
+      input: fs.readFileSync(path.join(dir, "_diag", "Runner_test.log")),
+    });
+    assert.equal(prep.status, 0, prep.stderr || prep.error?.message);
+    result = spawnSync("wsl.exe", ["--distribution", "Worker-CI", "--user", "worker", "--exec", "python3", "-", remote], {
+      encoding: "utf8",
+      windowsHide: true,
+      input: fs.readFileSync(script),
+    });
+  } else {
+    result = spawnSync("python3", [script, dir], { encoding: "utf8", windowsHide: true });
+  }
+  assert.equal(result.status, 0, result.stderr || result.error?.message);
+  assert.match(result.stdout, /^result:Failed$/m);
+  assert.match(result.stdout, /^job:test$/m);
+});
 test("extract script prefers checkstyle and surefire reports over runner worker json", () => {
   assert.match(EXTRACT, /checkstyle-result\.xml/);
   assert.match(EXTRACT, /surefire-reports/);
   assert.match(EXTRACT, /Не удалось найти причину в checkstyle/);
+  assert.match(EXTRACT, /plan_outcome/);
 });
 test("shell scripts have valid Bash syntax", () => {
   const { spawnSync } = require("node:child_process");
