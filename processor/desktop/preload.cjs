@@ -24,6 +24,7 @@ contextBridge.exposeInMainWorld("processor", {
   },
   state: () => invoke("processor:state"),
   directory: () => invoke("processor:directory"),
+  ciReportsFolder: () => invoke("processor:ci-reports-folder"),
   certificate: () => invoke("processor:certificate"),
   save: (settings) => invoke("processor:save", settings),
   processing: (settings) => invoke("processor:processing", settings),

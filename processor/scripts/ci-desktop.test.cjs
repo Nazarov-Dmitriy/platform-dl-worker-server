@@ -54,9 +54,13 @@ async function main() {
     await first.locator(".ci-save").click();
     await page.waitForFunction(() => document.getElementById('ciNotice').textContent.includes('сохранены'));
     await page.waitForFunction(() => document.querySelector('.ci-entry .ci-dot').dataset.phase === 'idle');
+    await first.locator("[name=reportsDirectory]").fill(profile);
+    await first.locator(".ci-save").click();
+    await page.waitForFunction(() => document.getElementById('ciNotice').textContent.includes('сохранены'));
     const saved = fs.readFileSync(path.join(profile, "ci-settings.json"), "utf8");
     assert.equal(Array.isArray(JSON.parse(saved)), true);
     assert.equal(JSON.parse(saved)[0].repository, "owner/repo");
+    assert.equal(JSON.parse(saved)[0].reportsDirectory.replaceAll("/", "\\"), profile.replaceAll("/", "\\"));
     assert.ok(!saved.includes("TEST_REGISTRATION_TOKEN"));
     await page.locator("#ciAdd").click();
     await page.waitForFunction(() => document.querySelectorAll('.ci-entry').length === 2);
@@ -83,11 +87,12 @@ async function main() {
     await page.locator("#connectionTab").click();
     await page.locator("#startupCard").waitFor({ state: "visible" });
     assert.equal(await page.locator("#autoConnect").isDisabled(), true, "Автоподключение недоступно без сохранённого подключения");
+    assert.equal(await page.locator("#autoConnect").isChecked(), true, "Подключение к серверу при открытии включено по умолчанию");
     assert.equal(await page.locator("#ciAutoStart").isChecked(), true);
     await page.locator("#ciAutoStart").uncheck();
     await page.waitForFunction(() => document.getElementById('ciAutoStartHint').textContent.includes('вручную'));
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(profile, "settings.json"), "utf8")).launch,
-      { autoConnect: false, ciAutoStart: false });
+      { autoConnect: true, ciAutoStart: false });
     // Models screen: what the worker reported is what the screen shows, and a
     // model the machine cannot hold is refused here instead of mid-job.
     await page.locator("#back").click();

@@ -42,8 +42,9 @@ type deviceBody struct {
 	Error            APIError `json:"error"`
 	Artifact         Artifact `json:"artifact"`
 	ArtifactID       string   `json:"artifactId"`
-	ManifestSHA256   string   `json:"manifestSha256"`
-	Outcome          string   `json:"outcome"`
+	ManifestSHA256   string       `json:"manifestSha256"`
+	Outcome          string       `json:"outcome"`
+	Result           SocialResult `json:"result"`
 	RequestID        string   `json:"requestId"`
 	Status           string   `json:"status"`
 	AgentVersion     string   `json:"agentVersion"`
@@ -299,7 +300,7 @@ func (h *HTTP) deviceDispatch(ctx context.Context, p Principal, session string, 
 			return e
 		}
 		return h.deviceWrite(ctx, c, "protocol.ack", map[string]string{"replyTo": f.MessageID})
-	case "job.decline", "job.failed", "job.stopped", "job.source.request", "job.artifact.propose", "job.upload.complete":
+	case "job.decline", "job.failed", "job.stopped", "job.source.request", "job.credential.request", "job.done", "job.artifact.propose", "job.upload.complete":
 		canonical, e := canonicalTransform(encode(f))
 		if e != nil {
 			return e
@@ -314,6 +315,10 @@ func (h *HTTP) deviceDispatch(ctx context.Context, p Principal, session string, 
 			e = h.store.Stopped(ctx, p, session, b.Fence, b.JobID)
 		case "job.source.request":
 			e = h.store.RequestSource(ctx, p, session, b.Fence, b.JobID)
+		case "job.credential.request":
+			e = h.store.RequestCredential(ctx, p, session, b.Fence, b.JobID)
+		case "job.done":
+			e = h.store.CompleteSocial(ctx, p, session, b.Fence, b.JobID, b.Result)
 		case "job.artifact.propose":
 			e = h.store.ProposeArtifact(ctx, p, session, b.Fence, b.JobID, b.Artifact)
 		case "job.upload.complete":
@@ -371,6 +376,9 @@ func (h *HTTP) deviceTick(ctx context.Context, p Principal, session string, c *w
 		kind := "job.source.granted"
 		if g.Kind == "UPLOAD" {
 			kind = "job.upload.granted"
+		}
+		if g.Kind == "CREDENTIAL" {
+			kind = "job.credential.granted"
 		}
 		if e = h.deviceWrite(ctx, c, kind, map[string]any{"jobId": g.JobID, "fence": g.Fence, "grant": g.Grant}); e != nil {
 			return e

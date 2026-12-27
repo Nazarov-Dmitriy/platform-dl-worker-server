@@ -18,6 +18,80 @@ func formatGeneration(n int64) string {
 	return strings.Trim(string(encode(n)), "\n\"")
 }
 
+func (s *Store) RequestCredential(ctx context.Context, p Principal, session string, f Fence, jobID string) error {
+	if e := s.validator.Check("Fence", encode(f)); e != nil {
+		return e
+	}
+	return s.transaction(ctx, func(tx *sql.Tx) error {
+		a, r, e := lookupAssignment(tx, p, session, f, jobID)
+		if e != nil {
+			return e
+		}
+		if r.request.Type != "social.publish.video" {
+			return problem(409, "INVALID_SOURCE", "Credentials are only for social publication")
+		}
+		now := s.now()
+		if a.state != "RUNNING" || a.leaseUntil <= now.UnixMilli() {
+			return problem(409, "STALE_ASSIGNMENT", "Credentials can be requested only with a live lease")
+		}
+		var existing string
+		e = tx.QueryRow("SELECT id FROM transfers WHERE job_seq=? AND kind='CREDENTIAL' AND assignment_id=?", r.seq, a.id).Scan(&existing)
+		if e == nil {
+			return nil
+		}
+		if !errors.Is(e, sql.ErrNoRows) {
+			return e
+		}
+		id := UUID()
+		if _, e = tx.Exec("INSERT INTO transfers(id,job_seq,device_id,kind,assignment_id,generation,epoch,status,created_at) VALUES(?,?,?,'CREDENTIAL',?,?,?,'OPEN',?)", id, r.seq, p.ID, a.id, a.generation, a.epoch, now.UnixMilli()); e != nil {
+			return e
+		}
+		r.view.Actionable = true
+		r.view.Stage = "WAITING_CREDENTIAL"
+		if e = saveJob(tx, &r, now); e != nil {
+			return e
+		}
+		return audit(tx, now.UnixMilli(), "TRANSFER_CREDENTIAL", r.site, r.request.ID)
+	})
+}
+
+func (s *Store) CompleteSocial(ctx context.Context, p Principal, session string, f Fence, jobID string, result SocialResult) error {
+	if strings.TrimSpace(result.MessageID) == "" {
+		return problem(400, "INVALID_REQUEST", "Publication result needs messageId")
+	}
+	return s.transaction(ctx, func(tx *sql.Tx) error {
+		a, r, e := lookupAssignment(tx, p, session, f, jobID)
+		if e != nil {
+			return e
+		}
+		if r.request.Type != "social.publish.video" {
+			return problem(409, "INVALID_TRANSITION", "Result complete is only for social publication")
+		}
+		now := s.now()
+		if a.state != "RUNNING" || a.leaseUntil <= now.UnixMilli() {
+			return problem(409, "STALE_ASSIGNMENT", "Cannot complete without a live lease")
+		}
+		copied := result
+		r.view.Result = &copied
+		r.view.Status = "SUCCEEDED"
+		r.view.Stage = ""
+		r.view.Progress = nil
+		r.view.Actionable = false
+		r.view.Error = nil
+		if _, e = tx.Exec("UPDATE assignments SET state='CLOSED' WHERE id=?", a.id); e != nil {
+			return e
+		}
+		r.assignment = sql.NullString{}
+		if _, e = tx.Exec("UPDATE transfers SET status='COMPLETED' WHERE job_seq=? AND assignment_id=? AND status='OPEN'", r.seq, a.id); e != nil {
+			return e
+		}
+		if e = saveJob(tx, &r, now); e != nil {
+			return e
+		}
+		return audit(tx, now.UnixMilli(), "JOB_SUCCEEDED", r.site, r.request.ID)
+	})
+}
+
 func (s *Store) RequestSource(ctx context.Context, p Principal, session string, f Fence, jobID string) error {
 	if e := s.validator.Check("Fence", encode(f)); e != nil {
 		return e
@@ -263,7 +337,11 @@ func (s *Store) GrantTransfer(ctx context.Context, site, jobID string, raw []byt
 		if e != nil {
 			return e
 		}
-		if e = validateLinks(grant, required, method, r.site, r.request.ID, t.fence, t.kind, r.request, s.config.PrivateHTTPStorageSites[r.site]); e != nil {
+		if t.kind == "CREDENTIAL" {
+			if e = validateCredentials(grant); e != nil {
+				return e
+			}
+		} else if e = validateLinks(grant, required, method, r.site, r.request.ID, t.fence, t.kind, r.request, s.config.PrivateHTTPStorageSites[r.site]); e != nil {
 			return e
 		}
 		mapping := mappingFingerprint(grant.Links)
@@ -684,7 +762,34 @@ func requiredPaths(files []ArtifactFile) []string {
 	return out
 }
 
+func validateCredentials(grant TransferGrant) error {
+	if len(grant.Links) > 0 {
+		return problem(400, "INVALID_REQUEST", "Credential grants cannot include storage links")
+	}
+	seen := map[string]bool{}
+	found := false
+	for _, item := range grant.Credentials {
+		if item.Name == "" || item.Value == "" {
+			return problem(400, "INVALID_REQUEST", "Credential name and value are required")
+		}
+		if seen[item.Name] {
+			return problem(400, "INVALID_REQUEST", "Credential names must be unique")
+		}
+		seen[item.Name] = true
+		if item.Name == "telegram.botToken" {
+			found = true
+		}
+	}
+	if !found {
+		return problem(400, "INVALID_REQUEST", "telegram.botToken is required")
+	}
+	return nil
+}
+
 func requiredGrant(r jobRow, kind string, artifact []byte, fence Fence) ([]string, string, error) {
+	if kind == "CREDENTIAL" {
+		return []string{}, "", nil
+	}
 	if kind == "SOURCE" {
 		if r.request.Source.Kind == "HLS" {
 			paths := make([]string, 0, len(r.request.Source.Files))

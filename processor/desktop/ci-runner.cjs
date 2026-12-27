@@ -1,8 +1,11 @@
 delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;
 const { spawn } = require("node:child_process");
 const { EventEmitter } = require("node:events");
+const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { inspectWslDisk } = require("./ci-wsl.cjs");
+const { validateReportsDirectory, parseExtractOutput, applyJobReport } = require("./ci-reports.cjs");
+const EXTRACT_PY = readFileSync(join(__dirname, "ci-extract.py"), "utf8").replace(/\r\n/g, "\n");
 
 function validateCiSettings(input = {}, platform = process.platform) {
   const repository = String(input.repository || "").trim();
@@ -17,7 +20,8 @@ function validateCiSettings(input = {}, platform = process.platform) {
   const name = String(input.name || "worker-build").trim();
   if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(name)) throw Error("Имя runner: латиница, цифры, точка, дефис или подчёркивание.");
   if (!["win32", "linux"].includes(platform)) throw Error("Этот этап сборок поддерживает Windows с WSL и Linux.");
-  return { repository, distribution, directory, name, enabled: input.enabled !== false };
+  const reportsDirectory = validateReportsDirectory(input.reportsDirectory, platform);
+  return { repository, distribution, directory, name, enabled: input.enabled !== false, ...(reportsDirectory ? { reportsDirectory } : {}) };
 }
 
 function command(settings, script, args = [], platform = process.platform) {
@@ -26,7 +30,7 @@ function command(settings, script, args = [], platform = process.platform) {
   return { executable, args: [...(platform === "win32" ? ["--distribution", settings.distribution, "--exec", "bash"] : []), "-c", script, "worker-ci", settings.directory, ...args] };
 }
 
-function execute(spec, { input = "", timeout = 30000 } = {}) {
+function execute(spec, { input = "", timeout = 30000, outputLimit = 16384, outputMode = "tail" } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(spec.executable, spec.args, { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
     let output = "", done = false;
@@ -38,7 +42,10 @@ function execute(spec, { input = "", timeout = 30000 } = {}) {
       else resolve({ code, output });
     };
     const timer = setTimeout(() => { child.kill(); finish(true); }, timeout);
-    child.stdout.on("data", chunk => { output = (output + chunk.toString()).slice(-16384); });
+    child.stdout.on("data", chunk => {
+      output += chunk.toString();
+      output = outputMode === "head" ? output.slice(0, outputLimit) : output.slice(-outputLimit);
+    });
     // Raw runner output may contain credentials. Never expose stderr in IPC or logs.
     child.stderr.resume();
     child.stdin.on("error", () => {});
@@ -135,23 +142,46 @@ printf '%s\\n' "$event"
 printf '%s\\n' "$step"
 `;
 
+const EXTRACT = String.raw`set -eu
+dir=$1
+diag=$dir/_diag
+runner=$(ls -1t "$diag"/Runner_*.log 2>/dev/null | head -1 || true)
+result=Unknown
+job=
+if test -n "$runner"; then
+  last=$(grep -E 'Job .+ completed with result: ' "$runner" | tail -1 || true)
+  case "$last" in
+    *'result: Succeeded'*) result=Succeeded ;;
+    *'result: Failed'*) result=Failed ;;
+    *'result: Canceled'*) result=Canceled ;;
+    *'result: Cancelled'*) result=Canceled ;;
+  esac
+  job=$(printf '%s\n' "$last" | awk -F 'Job | completed with result:' '{print $2}')
+fi
+printf 'result:%s\n' "$result"
+printf 'job:%s\n' "$job"
+printf -- '---\n'
+if test "$result" != Failed; then exit 0; fi
+python3 - "$dir" <<'PY'
+` + EXTRACT_PY + "\nPY\n";
+
 function cleanActivity(value) {
   return String(value || "").replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 120);
 }
 function parseRunnerActivity(output) {
-  let mode = "idle", job = "", step = "", completed = false;
+  let mode = "idle", job = "", step = "", completed = false, result = "";
   for (const raw of String(output || "").split(/\r?\n/)) {
     const line = raw.trim();
     const running = line.match(/Running job:\s*(.*)$/);
-    const done = line.match(/Job\s+(.+?)\s+completed with result:/);
+    const done = line.match(/Job\s+(.+?)\s+completed with result:\s*(\w+)/);
     const stepName = line.match(/DisplayName='([^']*)'/);
-    if (running) { mode = "busy"; completed = false; job = cleanActivity(running[1]); }
-    else if (done) { mode = "idle"; completed = true; job = cleanActivity(done[1]); }
+    if (running) { mode = "busy"; completed = false; result = ""; job = cleanActivity(running[1]); }
+    else if (done) { mode = "idle"; completed = true; job = cleanActivity(done[1]); result = done[2]; }
     else if (line.includes("Listening for Jobs")) { mode = "idle"; completed = false; }
     if (stepName) step = cleanActivity(stepName[1]);
   }
   if (mode !== "busy") step = "";
-  return { mode, job, step, completed };
+  return { mode, job, step, completed, result };
 }
 function activityMessage(activity) {
   if (activity.mode !== "busy") return "Готов принимать сборки.";
@@ -228,7 +258,7 @@ async function releasePackage(fetcher = fetch) {
 class CiRunner extends EventEmitter {
   constructor({ platform = process.platform, run = execute, spawnProcess = spawn, fetcher = fetch, inspectDisk = inspectWslDisk, diskMaintenance = null, withMaintenance = (_settings, callback) => callback(), maxUptimeMinutes = 90, now = Date.now } = {}) {
     super();
-    Object.assign(this, { platform, run, spawnProcess, fetcher, inspectDisk, maintenance: diskMaintenance, withMaintenance, maxUptimeMinutes, now, child: null, operation: false, stopping: false, sinceMaintenance: 0, state: { phase: "stopped", connected: false, busy: false } });
+    Object.assign(this, { platform, run, spawnProcess, fetcher, inspectDisk, maintenance: diskMaintenance, withMaintenance, maxUptimeMinutes, now, applyReport: applyJobReport, child: null, operation: false, stopping: false, sinceMaintenance: 0, reportBusy: false, reportKey: "", state: { phase: "stopped", connected: false, busy: false } });
     this.sinceMaintenance = this.now();
   }
   update(values) { Object.assign(this.state, values); this.emit("status", { ...this.state }); return { ...this.state }; }
@@ -288,8 +318,11 @@ class CiRunner extends EventEmitter {
     return this.exclusive(() => this._start(input));
   }
   async _start(input) {
-      if (this.child) return { ...this.state };
       const settings = this.settings(input);
+      if (this.child) {
+        this.activeSettings = settings;
+        return { ...this.state };
+      }
       const ready = await this.check(settings);
       if (!ready.registered) throw Error("Сначала зарегистрируйте runner в GitHub.");
       this.activeSettings = settings;
@@ -309,10 +342,13 @@ class CiRunner extends EventEmitter {
           if (line.includes("Listening for Jobs")) this.update({ phase: "idle", connected: true, busy: false, message: "Готов принимать сборки GitHub." });
           else if (line.includes("Running job:")) {
             const job = line.slice(line.indexOf("Running job:") + "Running job:".length).trim();
+            this.reportKey = "";
             this.update({ phase: "busy", connected: true, busy: true, job, message: job ? "Сборка: " + job : "Выполняется сборка GitHub." });
           }
           else if (/Job .* completed/.test(line)) {
+            const finished = parseRunnerActivity(line);
             this.update({ phase: "idle", connected: true, busy: false, job: "", message: "Сборка завершена. Ожидаем следующую." });
+            void this.syncJobReports({ result: finished.result, job: finished.job });
             void this.maybeMaintain(true);
           }
           else if (/Retrying until reconnected|Failed to connect|Error connecting/.test(line)) this.update({ phase: "connecting", connected: false, message: "Связь с GitHub потеряна. Переподключаемся…" });
@@ -502,9 +538,12 @@ class CiRunner extends EventEmitter {
       this.run(command(this.activeSettings, STEP, [], this.platform), { timeout: 8000 }).then(result => {
         if (!result || result.code !== 0 || !["idle", "busy"].includes(this.state.phase)) return;
         const activity = parseRunnerActivity(result.output);
-        if (activity.mode === "busy") this.update({ phase: "busy", connected: true, busy: true, job: activity.job, step: activity.step, message: activityMessage(activity) });
-        else if (activity.completed && this.state.phase === "busy") {
+        if (activity.mode === "busy") {
+          if (this.state.phase !== "busy") this.reportKey = "";
+          this.update({ phase: "busy", connected: true, busy: true, job: activity.job, step: activity.step, message: activityMessage(activity) });
+        } else if (activity.completed && this.state.phase === "busy") {
           this.update({ phase: "idle", connected: true, busy: false, job: "", step: "", message: "Сборка завершена. Ожидаем следующую." });
+          void this.syncJobReports({ result: activity.result, job: activity.job });
           void this.maybeMaintain(true);
         } else if (activity.mode === "idle") {
           // Safety net: enforce the max-uptime pause even when a completion
@@ -518,5 +557,28 @@ class CiRunner extends EventEmitter {
     const first = setTimeout(tick, 400);
     if (typeof first.unref === "function") first.unref();
   }
+  async syncJobReports(hint = {}) {
+    const settings = this.activeSettings;
+    if (!settings?.reportsDirectory || this.reportBusy) return;
+    const key = String(hint.job || "") + ":" + String(hint.result || "");
+    if (key !== ":" && this.reportKey === key) return;
+    this.reportBusy = true;
+    try {
+      const extracted = await this.run(command(settings, EXTRACT, [], this.platform), { timeout: 20000, outputLimit: 262144, outputMode: "head" });
+      const parsed = parseExtractOutput(extracted?.output || "");
+      const result = hint.result || parsed.result;
+      const job = hint.job || parsed.job;
+      this.reportKey = job + ":" + result;
+      this.applyReport(settings.reportsDirectory, {
+        result,
+        body: parsed.body,
+        job,
+        repository: settings.repository,
+        at: new Date(this.now()).toISOString(),
+      });
+    } catch {
+      // Keep the previous report; the next job will overwrite or clear it.
+    } finally { this.reportBusy = false; }
+  }
 }
-module.exports = { CiRunner, validateCiSettings, command, releasePackage, parseRunnerActivity, CHECK, INSTALL, REGISTER, RUN, RUN_PROCESS, STEP, STOP, STOP_IF_IDLE, PRUNE };
+module.exports = { CiRunner, validateCiSettings, command, releasePackage, parseRunnerActivity, CHECK, INSTALL, REGISTER, RUN, RUN_PROCESS, STEP, STOP, STOP_IF_IDLE, PRUNE, EXTRACT };

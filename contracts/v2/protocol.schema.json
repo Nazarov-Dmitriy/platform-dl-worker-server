@@ -136,7 +136,6 @@
         "objectName",
         "revision",
         "bytes",
-        "sha256",
         "contentType",
         "role",
         "kind"
@@ -646,6 +645,91 @@
             "params"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "protocolVersion": {
+              "const": "2.0"
+            },
+            "id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "source": {
+              "$ref": "#/$defs/Source"
+            },
+            "maxOutputBytes": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "maxDurationSeconds": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "clientReference": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1000
+            },
+            "type": {
+              "const": "social.publish.video"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "platform": {
+                  "const": "telegram"
+                },
+                "publish": {
+                  "type": "object",
+                  "properties": {
+                    "chatId": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    "caption": {
+                      "type": "string",
+                      "maxLength": 1024
+                    },
+                    "silent": {
+                      "type": "boolean"
+                    },
+                    "messageThreadId": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "fileName": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 255
+                    }
+                  },
+                  "required": [
+                    "chatId"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "platform",
+                "publish"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "protocolVersion",
+            "id",
+            "source",
+            "maxOutputBytes",
+            "maxDurationSeconds",
+            "type",
+            "params"
+          ],
+          "additionalProperties": false
         }
       ]
     },
@@ -988,6 +1072,27 @@
             "artifact"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "kind": {
+              "const": "CREDENTIAL"
+            },
+            "fence": {
+              "$ref": "#/$defs/Fence"
+            }
+          },
+          "required": [
+            "id",
+            "kind",
+            "fence"
+          ],
+          "additionalProperties": false
         }
       ]
     },
@@ -1053,8 +1158,33 @@
           "items": {
             "$ref": "#/$defs/Link"
           },
-          "minItems": 1,
+          "minItems": 0,
           "maxItems": 256
+        },
+        "credentials": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "value": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096
+              }
+            },
+            "required": [
+              "name",
+              "value"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 0,
+          "maxItems": 8
         },
         "page": {
           "type": "integer",
@@ -1320,6 +1450,28 @@
       ],
       "additionalProperties": false
     },
+    "SocialResult": {
+      "type": "object",
+      "properties": {
+        "messageId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "chatId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "url": {
+          "type": "string",
+          "maxLength": 2000
+        }
+      },
+      "required": [
+        "messageId"
+      ],
+      "additionalProperties": false
+    },
     "JobView": {
       "type": "object",
       "properties": {
@@ -1335,7 +1487,8 @@
             "media.transcode",
             "media.transcribe",
             "media.subtitles",
-            "media.generate"
+            "media.generate",
+            "social.publish.video"
           ]
         },
         "status": {
@@ -1384,7 +1537,9 @@
             "UPLOADING",
             "WAITING_PUBLICATION",
             "STOPPING",
-            "GENERATING"
+            "GENERATING",
+            "WAITING_CREDENTIAL",
+            "SENDING"
           ]
         },
         "lastProgressAt": {
@@ -1410,6 +1565,9 @@
         },
         "artifact": {
           "$ref": "#/$defs/Artifact"
+        },
+        "result": {
+          "$ref": "#/$defs/SocialResult"
         },
         "releaseReceipt": {
           "$ref": "#/$defs/ReleaseReceipt"
@@ -1459,6 +1617,35 @@
         {
           "if": {
             "properties": {
+              "type": {
+                "const": "social.publish.video"
+              },
+              "status": {
+                "const": "SUCCEEDED"
+              }
+            },
+            "required": [
+              "type",
+              "status"
+            ]
+          },
+          "then": {
+            "required": [
+              "result"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "media.transcode",
+                  "media.transcribe",
+                  "media.subtitles",
+                  "media.generate"
+                ]
+              },
               "status": {
                 "enum": [
                   "SUCCEEDED",
@@ -1467,7 +1654,10 @@
                   "PUBLISHING"
                 ]
               }
-            }
+            },
+            "required": [
+              "type"
+            ]
           },
           "then": {
             "required": [
@@ -1587,7 +1777,8 @@
             "media.transcode",
             "media.transcribe",
             "media.subtitles",
-            "media.generate"
+            "media.generate",
+            "social.publish.video"
           ]
         },
         "recognitionLanguages": {
@@ -1620,11 +1811,12 @@
               "vtt",
               "srt",
               "hls",
-              "png"
+              "png",
+              "mp4"
             ]
           },
           "minItems": 1,
-          "maxItems": 4,
+          "maxItems": 5,
           "uniqueItems": true
         },
         "availability": {
@@ -2227,7 +2419,13 @@
           "$ref": "#/$defs/Message_job_source_request"
         },
         {
+          "$ref": "#/$defs/Message_job_credential_request"
+        },
+        {
           "$ref": "#/$defs/Message_job_source_granted"
+        },
+        {
+          "$ref": "#/$defs/Message_job_credential_granted"
         },
         {
           "$ref": "#/$defs/Message_job_artifact_propose"
@@ -2237,6 +2435,9 @@
         },
         {
           "$ref": "#/$defs/Message_job_upload_complete"
+        },
+        {
+          "$ref": "#/$defs/Message_job_done"
         },
         {
           "$ref": "#/$defs/Message_job_failed"
@@ -2337,7 +2538,7 @@
                 "$ref": "#/$defs/OperationCapability"
               },
               "minItems": 0,
-              "maxItems": 4
+              "maxItems": 5
             },
             "usage": {
               "$ref": "#/$defs/Usage"
@@ -2522,7 +2723,7 @@
                 "$ref": "#/$defs/OperationCapability"
               },
               "minItems": 0,
-              "maxItems": 4
+              "maxItems": 5
             }
           },
           "required": [
@@ -2785,7 +2986,9 @@
                 "UPLOADING",
                 "WAITING_PUBLICATION",
                 "STOPPING",
-                "GENERATING"
+                "GENERATING",
+                "WAITING_CREDENTIAL",
+                "SENDING"
               ]
             },
             "progress": {
@@ -2873,6 +3076,49 @@
       ],
       "additionalProperties": false
     },
+    "Message_job_credential_request": {
+      "type": "object",
+      "properties": {
+        "protocolVersion": {
+          "const": "2.0"
+        },
+        "messageId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "type": {
+          "const": "job.credential.request"
+        },
+        "direction": {
+          "const": "UP"
+        },
+        "body": {
+          "type": "object",
+          "properties": {
+            "jobId": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "fence": {
+              "$ref": "#/$defs/Fence"
+            }
+          },
+          "required": [
+            "jobId",
+            "fence"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "protocolVersion",
+        "messageId",
+        "type",
+        "direction",
+        "body"
+      ],
+      "additionalProperties": false
+    },
     "Message_job_source_granted": {
       "type": "object",
       "properties": {
@@ -2885,6 +3131,53 @@
         },
         "type": {
           "const": "job.source.granted"
+        },
+        "direction": {
+          "const": "DOWN"
+        },
+        "body": {
+          "type": "object",
+          "properties": {
+            "jobId": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "fence": {
+              "$ref": "#/$defs/Fence"
+            },
+            "grant": {
+              "$ref": "#/$defs/TransferGrant"
+            }
+          },
+          "required": [
+            "jobId",
+            "fence",
+            "grant"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "protocolVersion",
+        "messageId",
+        "type",
+        "direction",
+        "body"
+      ],
+      "additionalProperties": false
+    },
+    "Message_job_credential_granted": {
+      "type": "object",
+      "properties": {
+        "protocolVersion": {
+          "const": "2.0"
+        },
+        "messageId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "type": {
+          "const": "job.credential.granted"
         },
         "direction": {
           "const": "DOWN"
@@ -3054,6 +3347,53 @@
             "fence",
             "artifactId",
             "manifestSha256"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "protocolVersion",
+        "messageId",
+        "type",
+        "direction",
+        "body"
+      ],
+      "additionalProperties": false
+    },
+    "Message_job_done": {
+      "type": "object",
+      "properties": {
+        "protocolVersion": {
+          "const": "2.0"
+        },
+        "messageId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "type": {
+          "const": "job.done"
+        },
+        "direction": {
+          "const": "UP"
+        },
+        "body": {
+          "type": "object",
+          "properties": {
+            "jobId": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "fence": {
+              "$ref": "#/$defs/Fence"
+            },
+            "result": {
+              "$ref": "#/$defs/SocialResult"
+            }
+          },
+          "required": [
+            "jobId",
+            "fence",
+            "result"
           ],
           "additionalProperties": false
         }
@@ -3599,11 +3939,12 @@
               "media.transcribe",
               "media.subtitles",
               "media.generate",
-              "diagnostics.collect"
+              "diagnostics.collect",
+              "social.publish.video"
             ]
           },
           "minItems": 0,
-          "maxItems": 5,
+          "maxItems": 6,
           "uniqueItems": true
         },
         "weight": {
@@ -3895,11 +4236,12 @@
               "media.transcribe",
               "media.subtitles",
               "media.generate",
-              "diagnostics.collect"
+              "diagnostics.collect",
+              "social.publish.video"
             ]
           },
           "minItems": 0,
-          "maxItems": 5,
+          "maxItems": 6,
           "uniqueItems": true
         },
         "weight": {

@@ -2,7 +2,8 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
 const { PassThrough } = require("node:stream");
-const { CiRunner, validateCiSettings, command, releasePackage, parseRunnerActivity, CHECK, INSTALL, REGISTER, RUN, STEP, STOP, STOP_IF_IDLE, PRUNE } = require("../desktop/ci-runner.cjs");
+const { CiRunner, validateCiSettings, command, releasePackage, parseRunnerActivity, CHECK, INSTALL, REGISTER, RUN, STEP, STOP, STOP_IF_IDLE, PRUNE, EXTRACT } = require("../desktop/ci-runner.cjs");
+const { validateReportsDirectory, parseExtractOutput, applyJobReport, REPORT_TXT, REPORT_LOG, REPORT_META } = require("../desktop/ci-reports.cjs");
 const input = { repository: "owner/repo", distribution: "Ubuntu", directory: "/home/worker/runner folder", name: "worker-build", enabled: false };
 const ready = { code: 0, output: "registered\nrepository:https://github.com/owner/repo\ninstalled\n" };
 function fakeChild() {
@@ -140,12 +141,83 @@ test("runner activity keeps only the current job and step name", () => {
   const done = parseRunnerActivity("WRITE LINE: Job test completed with result: Succeeded\nProcessing step: DisplayName='Post Run actions/checkout@v4'");
   assert.equal(done.mode, "idle");
   assert.equal(done.completed, true);
+  assert.equal(done.result, "Succeeded");
   assert.equal(done.step, "");
+});
+test("reports folder is optional, Windows-absolute and never parent traversal", () => {
+  assert.equal(validateReportsDirectory("", "win32"), "");
+  assert.equal(validateReportsDirectory("H:/my project/LRIGHT/front/system/ci-reports", "win32"), "H:\\my project\\LRIGHT\\front\\system\\ci-reports");
+  assert.throws(() => validateReportsDirectory("/home/worker/reports", "win32"), /Windows/);
+  assert.throws(() => validateReportsDirectory("H:\\repo\\..\\other", "win32"), /уровень/);
+  assert.equal(validateReportsDirectory("/home/worker/ci-reports", "linux"), "/home/worker/ci-reports");
+});
+test("extract output keeps the result and error body", () => {
+  const parsed = parseExtractOutput("result:Failed\njob:test\n---\n[ERROR] AvoidStarImport\n");
+  assert.equal(parsed.result, "Failed");
+  assert.equal(parsed.job, "test");
+  assert.match(parsed.body, /AvoidStarImport/);
+});
+test("a failed job report does not delete README, and success removes only report files", () => {
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const path = require("node:path");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ci-reports-"));
+  fs.writeFileSync(path.join(dir, "README.md"), "keep\n");
+  fs.writeFileSync(path.join(dir, REPORT_LOG), "old runner json\n");
+  applyJobReport(dir, { result: "Failed", body: "[ERROR] boom", job: "test", repository: "owner/repo", at: "2026-12-27T13:00:00.000Z" });
+  assert.match(fs.readFileSync(path.join(dir, REPORT_TXT), "utf8"), /boom/);
+  assert.equal(fs.existsSync(path.join(dir, REPORT_LOG)), false);
+  assert.match(fs.readFileSync(path.join(dir, REPORT_META), "utf8"), /owner\/repo/);
+  applyJobReport(dir, { result: "Succeeded" });
+  assert.equal(fs.existsSync(path.join(dir, REPORT_TXT)), false);
+  assert.equal(fs.existsSync(path.join(dir, REPORT_META)), false);
+  assert.equal(fs.readFileSync(path.join(dir, "README.md"), "utf8"), "keep\n");
+});
+test("a running runner can take a reports folder without respawn", async () => {
+  const child = fakeChild();
+  const runner = new CiRunner({ platform: "win32", run: async () => ready, spawnProcess: () => child });
+  await runner.start(input);
+  child.stdout.write("Listening for Jobs\n");
+  await runner.start({ ...input, reportsDirectory: "H:\\reports" });
+  assert.equal(runner.child, child);
+  assert.equal(runner.activeSettings.reportsDirectory, "H:\\reports");
+});
+test("failed job writes the compressed report and success clears it", async () => {
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const path = require("node:path");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ci-job-report-"));
+  fs.writeFileSync(path.join(dir, "README.md"), "keep\n");
+  const child = fakeChild();
+  const runner = new CiRunner({
+    platform: "win32",
+    now: () => Date.parse("2026-12-27T13:00:00Z"),
+    run: async spec => spec.args.includes(EXTRACT)
+      ? { code: 0, output: "result:Failed\njob:test\n---\n[ERROR] AvoidStarImport\n" }
+      : ready,
+    spawnProcess: () => child,
+  });
+  await runner.start({ ...input, reportsDirectory: dir });
+  child.stdout.write("Listening for Jobs\n");
+  child.stdout.write("Running job: test\n");
+  child.stdout.write("Job test completed with result: Failed\n");
+  for (let i = 0; i < 40 && !fs.existsSync(path.join(dir, REPORT_TXT)); i++) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.match(fs.readFileSync(path.join(dir, REPORT_TXT), "utf8"), /AvoidStarImport/);
+  child.stdout.write("Running job: test\n");
+  child.stdout.write("Job test completed with result: Succeeded\n");
+  for (let i = 0; i < 40 && fs.existsSync(path.join(dir, REPORT_TXT)); i++) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(fs.existsSync(path.join(dir, REPORT_TXT)), false);
+  assert.equal(fs.readFileSync(path.join(dir, "README.md"), "utf8"), "keep\n");
+});
+test("extract script prefers checkstyle and surefire reports over runner worker json", () => {
+  assert.match(EXTRACT, /checkstyle-result\.xml/);
+  assert.match(EXTRACT, /surefire-reports/);
+  assert.match(EXTRACT, /Не удалось найти причину в checkstyle/);
 });
 test("shell scripts have valid Bash syntax", () => {
   const { spawnSync } = require("node:child_process");
   const bash = process.platform === "win32" ? "C:\\Program Files\\Git\\bin\\bash.exe" : "/bin/bash";
-  for (const script of [CHECK, INSTALL, REGISTER, RUN, STEP, STOP, STOP_IF_IDLE, PRUNE]) {
+  for (const script of [CHECK, INSTALL, REGISTER, RUN, STEP, STOP, STOP_IF_IDLE, PRUNE, EXTRACT]) {
     const result = spawnSync(bash, ["-n"], { input: script, encoding: "utf8", windowsHide: true });
     assert.equal(result.status, 0, result.stderr || result.error?.message);
   }

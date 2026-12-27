@@ -43,7 +43,7 @@ type Source struct {
 	ObjectName  string       `json:"objectName"`
 	Revision    string       `json:"revision"`
 	Bytes       int64        `json:"bytes"`
-	SHA256      string       `json:"sha256"`
+	SHA256      string       `json:"sha256,omitempty"`
 	ContentType string       `json:"contentType"`
 	Role        string       `json:"role"`
 	Kind        string       `json:"kind"`
@@ -92,6 +92,12 @@ type JobView struct {
 	ReleaseReceipt     *ReleaseReceipt   `json:"releaseReceipt,omitempty"`
 	PublicationClaim   *PublicationClaim `json:"publicationClaim,omitempty"`
 	Actionable         bool              `json:"actionable,omitempty"`
+	Result             *SocialResult     `json:"result,omitempty"`
+}
+type SocialResult struct {
+	MessageID string `json:"messageId"`
+	ChatID    string `json:"chatId,omitempty"`
+	URL       string `json:"url,omitempty"`
 }
 type ArtifactFile struct {
 	Path        string `json:"path"`
@@ -130,13 +136,18 @@ type Link struct {
 	Method     string            `json:"method"`
 	Headers    map[string]string `json:"headers"`
 }
+type Credential struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
 type TransferGrant struct {
-	ProtocolVersion string `json:"protocolVersion"`
-	RequestID       string `json:"requestId"`
-	Fence           Fence  `json:"fence"`
-	Links           []Link `json:"links"`
-	Page            int    `json:"page"`
-	LastPage        bool   `json:"lastPage"`
+	ProtocolVersion string       `json:"protocolVersion"`
+	RequestID       string       `json:"requestId"`
+	Fence           Fence        `json:"fence"`
+	Links           []Link       `json:"links"`
+	Credentials     []Credential `json:"credentials,omitempty"`
+	Page            int          `json:"page"`
+	LastPage        bool         `json:"lastPage"`
 }
 type TransferRequest struct {
 	ID             string    `json:"id"`
@@ -326,6 +337,11 @@ func UUID() string {
 func stamp(t time.Time) string                       { return t.UTC().Format(time.RFC3339Nano) }
 func digest(data []byte) string                      { sum := sha256.Sum256(data); return hex.EncodeToString(sum[:]) }
 func canonicalTransform(data []byte) ([]byte, error) { return jcs.Transform(data) }
+var knownSiteOperations = []string{
+	"media.transcode", "media.transcribe", "media.subtitles",
+	"media.generate", "diagnostics.collect", "social.publish.video",
+}
+
 func contains(values []string, value string) bool {
 	for _, v := range values {
 		if v == value {
@@ -412,6 +428,9 @@ func (v *Validator) Request(raw []byte) (JobRequest, []byte, string, error) {
 	}
 	if r.Type == "media.generate" && r.Source.Kind != "" && (r.Source.Kind != "FILE" || !contains([]string{"image/png", "image/jpeg"}, r.Source.ContentType) || r.Source.Bytes > 32<<20) {
 		return r, nil, "", problem(400, "INVALID_SOURCE", "Generation reference must be a PNG/JPEG FILE up to 32 MiB")
+	}
+	if r.Type == "social.publish.video" && (r.Source.Kind != "FILE" || r.Source.Bytes < 1) {
+		return r, nil, "", problem(400, "INVALID_SOURCE", "Social video needs a FILE source")
 	}
 	r.ID = strings.ToLower(r.ID)
 	r.Source.Revision = strings.ToLower(r.Source.Revision)

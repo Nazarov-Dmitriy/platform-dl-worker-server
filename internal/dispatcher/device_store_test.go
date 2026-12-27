@@ -86,7 +86,7 @@ func TestUpgradeStage2DatabasePreservesJobs(t *testing.T) {
 	}
 	var version int
 	s.db.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version)
-	if version != 11 {
-		t.Fatal("migrations through 011 not applied")
+	if version != 12 {
+		t.Fatal("migrations through 012 not applied")
 	}
 }

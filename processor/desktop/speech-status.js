@@ -12,6 +12,8 @@
     UPLOADING: "Загрузка результата",
     WAITING_UPLOAD: "Ожидаем разрешение на загрузку",
     WAITING_PUBLICATION: "Подтверждение результата",
+    WAITING_CREDENTIAL: "Ожидаем доступ к боту",
+    SENDING: "Отправка в Telegram",
     STOPPING: "Остановка",
   };
   const errorLabels = {

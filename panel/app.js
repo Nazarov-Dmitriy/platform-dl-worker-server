@@ -28,6 +28,7 @@ const SITE_OPERATION_FIELDS = [
   ["subtitles", "media.subtitles"],
   ["generate", "media.generate"],
   ["diagnostics", "diagnostics.collect"],
+  ["socialPublish", "social.publish.video"],
 ];
 async function api(path, opts = {}) {
   const { mutate, ...options } = opts;

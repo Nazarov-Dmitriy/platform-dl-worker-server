@@ -204,6 +204,11 @@ button:disabled {
   border-radius: 9px;
   margin-bottom: 18px;
 }
+#configChange {
+  display: grid;
+  gap: 12px;
+  justify-items: start;
+}
 .fingerprint {
   font-size: 11px;
   overflow-wrap: anywhere;
@@ -267,7 +272,9 @@ fieldset:disabled {
 }
 .ci-dot[data-phase="idle"],
 .ci-dot[data-phase="busy"] { background: #3dce7a; }
+.ci-dot[data-phase="connecting"],
 .ci-dot[data-phase="maintenance"] { background: #e0a04a; }
+.ci-dot[data-phase="stopped"] { background: #5c6b76; }
 .ci-dot[data-phase="error"] { background: #e25b6a; }
 .ci-status-text { color: #ffb5be; font-size: 13px; font-weight: 500; }
 .ci-lead {

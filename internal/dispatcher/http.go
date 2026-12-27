@@ -323,6 +323,9 @@ func (h *HTTP) pushGrant(ctx context.Context, d GrantDelivery) {
 	if d.Kind == "UPLOAD" {
 		kind = "job.upload.granted"
 	}
+	if d.Kind == "CREDENTIAL" {
+		kind = "job.credential.granted"
+	}
 	if h.deviceWrite(ctx, c, kind, map[string]any{"jobId": d.JobID, "fence": d.Fence, "grant": d.Grant}) == nil {
 		_ = h.store.MarkGrantDelivered(ctx, d.Grant.RequestID, d.Grant.Page)
 	}

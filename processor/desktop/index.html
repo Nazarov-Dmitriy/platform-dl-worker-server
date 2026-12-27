@@ -146,6 +146,7 @@
           <ol class="ci-help-steps">
             <li><b>Токен GitHub (один раз).</b> Создай fine-grained PAT с правом <code>Administration → Read</code> и добавь его в репозиторий как секрет <code>RUNNER_ADMIN_TOKEN</code>: GitHub → аватар → <b>Settings → Developer settings → Fine-grained tokens</b>.</li>
             <li><b>Репозиторий.</b> Впиши тот, который хочешь собирать на этой машине, в формате <code>владелец/репозиторий</code>. У каждой записи — своя папка runner и своё имя.</li>
+            <li><b>Папка отчётов.</b> Необязательно: папка проекта на Windows (например <code>system/ci-reports</code> фронта). Туда попадёт сжатый лог при падении тестов; после успеха файл сотрётся.</li>
             <li>Нажми «Проверить окружение» — должно показать «готово».</li>
             <li>Если пути к диску WSL не совпадают, сверху появится предупреждение и кнопка «Обновить путь» рядом с проверкой окружения. Runner заново ставить не нужно.</li>
             <li>Если runner не установлен — нажми «Установить runner».</li>
@@ -167,6 +168,13 @@
             <label>Репозиторий<input name="repository" required placeholder="владелец/репозиторий" autocomplete="off" spellcheck="false"></label>
             <label>Дистрибутив WSL (Windows)<input name="distribution" required value="Worker-CI" autocomplete="off" spellcheck="false"><small>Свой дистрибутив Ubuntu. docker-desktop не подходит.</small></label>
             <label>Папка runner внутри Linux<input name="directory" required placeholder="/home/worker/worker-ci-runner" autocomplete="off" spellcheck="false"><small>Своя папка, не каталог медиа. В пути — имя вашего пользователя Linux.</small></label>
+            <label>Папка отчётов (Windows)
+              <div class="picker">
+                <input name="reportsDirectory" placeholder="Не задано — отчёты не сохраняются" autocomplete="off" spellcheck="false">
+                <button class="ci-reports-pick" type="button">Выбрать папку</button>
+              </div>
+              <small>При падении сюда пишется failure.txt с ошибками checkstyle, Surefire и тестов фронта. После успешной сборки файл удаляется. README в папке не трогаем.</small>
+            </label>
             <label>Имя runner<input name="name" required value="worker-build" autocomplete="off" spellcheck="false"></label>
             <div class="actions">
               <button class="ci-check" type="button">Проверить окружение</button>

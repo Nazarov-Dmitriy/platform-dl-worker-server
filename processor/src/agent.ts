@@ -35,6 +35,7 @@ import {
   type Link,
 } from "./transfer.js";
 import { sha256Canonical } from "./jcs.js";
+import { sendTelegramVideo } from "./telegram.js";
 import { lookupCatalog, type ModelEntry } from "./catalog.js";
 import {
   activateModel,
@@ -78,6 +79,7 @@ type Running = {
   acceptedAt: number;
   diskBytes: number;
   grants: Link[];
+  secrets: { name: string; value: string }[];
   acks: Set<string>;
   stage: string;
   encoder?: string;
@@ -204,6 +206,15 @@ export class Agent {
     if (generationModels.length) out.push({
       code: "media.generate", recognitionLanguages: [], translationDirections: [], autoDetect: false,
       formats: ["png"], availability: "ONLINE", profilePolicies: [], generationModels,
+    });
+    out.push({
+      code: "social.publish.video",
+      recognitionLanguages: [],
+      translationDirections: [],
+      autoDetect: false,
+      formats: ["mp4"],
+      availability: "ONLINE",
+      profilePolicies: [],
     });
     return out;
   }
@@ -404,6 +415,7 @@ export class Agent {
       const vttTranslate = this.vttTranslateJob(job);
       const canRun =
         canGenerate ||
+        job.type === "social.publish.video" ||
         (this.config.testExecutor && job.type === "media.transcode") ||
         (this.ffmpeg && job.type === "media.transcode") ||
         (vttTranslate && this.hasTranslation()) ||
@@ -461,6 +473,7 @@ export class Agent {
         acceptedAt: Date.now(),
         diskBytes: attempt.diskBytes!,
         grants: [],
+        secrets: [],
         acks: new Set(),
         stage: "WAITING_SOURCE",
         processing: { videoMode: this.config.videoMode, audioMode: this.config.audioMode, generationMode: this.config.generationMode, cpuThreads: this.config.cpuThreads, maxParallel: this.config.maxParallel },
@@ -572,6 +585,10 @@ export class Agent {
       for (const link of b.grant.links as Link[]) {
         r.grants = r.grants.filter((g) => g.path !== link.path).concat(link);
       }
+      return;
+    }
+    if (f.type === "job.credential.granted") {
+      r.secrets = (b.grant.credentials || []) as { name: string; value: string }[];
       return;
     }
     if (f.type === "lease.granted") {
@@ -818,6 +835,10 @@ export class Agent {
     let packaged: any;
     const outDir = join(dir, "out");
     mkdirSync(outDir, { recursive: true, mode: 0o700 });
+    if (job.type === "social.publish.video") {
+      await this.publishSocialVideo(r, job, dest);
+      return;
+    }
     if (job.type === "media.generate") {
       const model = this.journal.state.models.find(m => m.state === "ACTIVE" && m.id === job.params.modelId && m.revision === job.params.modelRevision);
       const profile = model && generationProfile(model);
@@ -1330,6 +1351,60 @@ export class Agent {
         },
       }),
     );
+  }
+  async publishSocialVideo(r: Running, job: any, dest: string) {
+    await this.durable(
+      r,
+      frame("job.credential.request", {
+        jobId: r.attempt.jobId,
+        fence: r.attempt.fence,
+      }),
+    );
+    r.stage = "WAITING_CREDENTIAL";
+    try {
+      await until(() => r.ending || r.secrets.some((s) => s.name === "telegram.botToken"), 120000);
+    } catch {
+      throw new Error("CREDENTIAL_GRANT_TIMEOUT");
+    }
+    if (r.ending) throw new Error("STOPPED");
+    const token = r.secrets.find((s) => s.name === "telegram.botToken")!.value;
+    const publish = job.params?.publish || {};
+    r.stage = "SENDING";
+    r.progress = 0.8;
+    let result: { messageId: string; chatId: string; url: string };
+    if (this.config.testExecutor) {
+      result = {
+        messageId: "test",
+        chatId: String(publish.chatId || ""),
+        url: "",
+      };
+    } else {
+      result = await sendTelegramVideo({
+        apiRoot: process.env.TELEGRAM_BOT_API_URL || "http://127.0.0.1:8081",
+        token,
+        chatId: String(publish.chatId || ""),
+        filePath: dest,
+        fileName: publish.fileName,
+        caption: publish.caption,
+        silent: publish.silent,
+        messageThreadId: publish.messageThreadId,
+      });
+    }
+    await this.durable(
+      r,
+      frame("job.done", {
+        jobId: r.attempt.jobId,
+        fence: r.attempt.fence,
+        result,
+      }),
+    );
+    r.ending = true;
+    this.running.delete(r.attempt.fence.assignmentId);
+    this.journal.state.attempts = this.journal.state.attempts.filter(
+      (a) => a.fence.assignmentId !== r.attempt.fence.assignmentId,
+    );
+    this.journal.save();
+    this.sweep();
   }
   async finish(r: Running, code: string, stopped = false, permanent = false) {
     if (r.ending) return;

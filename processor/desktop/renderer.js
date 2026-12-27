@@ -5,7 +5,7 @@ let current = { phase: "stopped", running: 0, connected: false, paused: false },
   caPath = "",
   busy = false;
 let autostart = { supported: false, enabled: false, configured: false };
-let launch = { autoConnect: false, ciAutoStart: true };
+let launch = { autoConnect: true, ciAutoStart: true };
 let pendingAutostart;
 let pendingLaunch = {};
 let configured = false;
@@ -295,7 +295,7 @@ function drawJobs(jobs = []) {
     const row = document.createElement("tr");
     const name = document.createElement("td");
     const title = document.createElement("strong");
-    title.textContent = ({ "media.transcode": "Обработка видео", "media.transcribe": "Распознавание речи", "media.subtitles": "Субтитры" })[job.type] || "Обработка медиа";
+    title.textContent = ({ "media.transcode": "Обработка видео", "media.transcribe": "Распознавание речи", "media.subtitles": "Субтитры", "social.publish.video": "Публикация видео" })[job.type] || "Обработка медиа";
     const id = document.createElement("small"); id.textContent = job.id;
     name.append(title, id);
     const stage = document.createElement("td"); stage.textContent = stages[job.stage] || "Подготовка";
@@ -343,10 +343,19 @@ function draw(status) {
   const applying = change?.phase === "applying";
   const blocked = change?.phase === "blocked";
   const locked = busy || waiting || applying || blocked;
+  const hold = status.drainHold;
   const changeText = change?.message || ({
     waiting: status.running > 0
       ? "Ждём завершения заданий: " + status.running
-      : "Ждём завершения операций и подтверждения от сервера.",
+      : hold === "outbox" || hold === "attempts"
+        ? status.connected
+          ? "Ждём отправки результатов на текущий сервер."
+          : "Ждём отправки результатов. Без связи с текущим сервером смена адреса не завершится — восстановите подключение или отмените изменение."
+        : hold === "model"
+          ? "Ждём завершения загрузки модели."
+          : hold === "commands"
+            ? "Ждём завершения команд сервера."
+            : "Ждём завершения операций. Затем настройки применятся сами.",
     applying: "Применяем настройки и проверяем подключение…",
     applied: "Настройки применены.",
     cancelled: "Изменение отменено.",
@@ -376,13 +385,10 @@ function draw(status) {
           : status.phase === "error"
             ? "Ошибка"
             : "Не запущен";
-  $("connection").classList.toggle(
-    "online",
-    status.connected && !status.paused,
-  );
+  $("connection").classList.toggle("online", !!status.connected);
   $("activity").hidden = status.running === 0;
   $("activity").textContent = "Заданий в работе: " + status.running;
-  paintDot("chipSite", status.phase === "error" ? "error" : status.paused ? "stopped" : status.connected ? "idle" : status.phase === "connecting" ? "connecting" : "stopped");
+  paintDot("chipSite", status.phase === "error" ? "error" : status.connected ? "idle" : status.phase === "connecting" ? "connecting" : "stopped");
   const connectionEcho = /подключено к серверу|подключаемся к серверу/i.test(status.message || "");
   $("detail").hidden = !status.message || (connectionEcho && status.phase !== "error");
   $("detail").textContent = $("detail").hidden ? "" : status.message;
@@ -415,6 +421,9 @@ function draw(status) {
 
   $("pause").disabled = !active || busy || applying || blocked;
   $("stop").disabled = !active || locked;
+  $("stop").title = waiting || applying || blocked
+    ? "Остановка недоступна, пока применяется смена настроек. Дождитесь применения или нажмите «Отменить изменение»."
+    : "";
   $("pause").textContent = status.paused ? "Продолжить" : "Пауза";
   drawModels(status.models);
   drawGenerationReadiness();
@@ -828,7 +837,7 @@ let ciRetryIds = [];
 let ciRetryKind = "";
 function ciEntryInput(root) {
   const result = { id: root.dataset.id };
-  for (const key of ["repository", "distribution", "directory", "name"]) result[key] = root.querySelector(`[name="${key}"]`).value;
+  for (const key of ["repository", "distribution", "directory", "name", "reportsDirectory"]) result[key] = root.querySelector(`[name="${key}"]`).value;
   result.enabled = $("ciEnabled").checked;
   return result;
 }
@@ -897,7 +906,7 @@ function renderCiList() {
   for (const repo of ciRepos) {
     const node = ciTemplate.content.firstElementChild.cloneNode(true);
     node.dataset.id = repo.id;
-    for (const key of ["repository", "distribution", "directory", "name"]) node.querySelector(`[name="${key}"]`).value = repo[key] || "";
+    for (const key of ["repository", "distribution", "directory", "name", "reportsDirectory"]) node.querySelector(`[name="${key}"]`).value = repo[key] || "";
     node.open = true;
     ciEntryDraw(node, repo.status);
     ciList.appendChild(node);
@@ -1015,14 +1024,13 @@ async function ciRefreshMaintenance() {
   }
 }
 function ciPaintMaintenance(status) {
-  if (!status?.supported) { $("ciMaintenance").hidden = true; return; }
-  $("ciMaintenance").hidden = false;
-  const needsSetup = Boolean(status.needsSetup);
+  const needsSetup = Boolean(status?.supported && status.needsSetup);
+  $("ciMaintenance").hidden = !needsSetup;
   $("ciMaintenanceSetup").hidden = !needsSetup;
   $("ciMaintenanceSetup").disabled = needsSetup ? ciBusy : false;
   $("ciMaintenanceStatus").textContent = needsSetup
     ? "Настройте задачу сжатия диска Windows. Она будет запускаться после сборок."
-    : (status.message || "Задача сжатия диска Windows настроена.");
+    : "";
 }
 // A status push can be missed while the page is still loading: pull the live state as well,
 // otherwise running builds keep showing as stopped.
@@ -1091,6 +1099,12 @@ ciList.addEventListener("click", event => {
   const id = root.dataset.id;
   const entry = () => ciEntryInput(root);
   const notice = root.querySelector(".ci-entry-notice");
+  if (btn.classList.contains("ci-reports-pick")) {
+    void window.processor.ciReportsFolder().then(chosen => {
+      if (chosen) root.querySelector("[name=reportsDirectory]").value = chosen;
+    }).catch(error => { notice.textContent = error.message; });
+    return;
+  }
   if (btn.classList.contains("ci-retarget")) return ciRetargetNow();
   if (btn.classList.contains("ci-check")) return ciAction(notice, async () => ciReadinessNotice(root, await window.processor.ciCheck(entry())));
   if (btn.classList.contains("ci-install")) return ciAction(notice, async () => ciReadinessNotice(root, await window.processor.ciInstall(entry())));

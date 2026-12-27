@@ -6,6 +6,7 @@ import { loadConfig } from "./config.js";
 import { Agent } from "./agent.js";
 import { Journal } from "./journal.js";
 import { lockInstance } from "./instance.js";
+import { drainHold, isDrainReady } from "./drain.js";
 delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;
 let agent: Agent | undefined,
   unlock: (() => void) | undefined,
@@ -18,10 +19,20 @@ let fetching: { id: string; revision: string; progress: number } | undefined;
 let modelError = "";
 let drainId: string | undefined;
 
+function drainSnapshot() {
+  return {
+    draining: !!agent?.draining,
+    closing: !!agent?.closing,
+    running: agent?.running.size || 0,
+    attempts: agent?.journal.state.attempts.length || 0,
+    outbox: agent?.journal.state.outbox.length || 0,
+    pendingCommands: agent?.pendingCommands || 0,
+    fetching: !!fetching,
+  };
+}
+
 function drainReady() {
-  return !!agent?.draining && agent.session && !agent.closing &&
-    !agent.running.size && !agent.journal.state.attempts.length &&
-    !agent.journal.state.outbox.length && !agent.pendingCommands && !fetching;
+  return isDrainReady(drainSnapshot());
 }
 
 // What the Models screen needs: this machine, what the site allows, and what
@@ -86,6 +97,7 @@ function status(message?: string) {
       connected: !!agent?.session,
       running: agent?.running.size || 0,
       drainReady: drainReady(),
+      drainHold: drainHold(drainSnapshot()),
       drainId,
       diskReady: !!models?.environment.diskReady,
       processing: agent ? { maxParallel: agent.config.maxParallel, cpuThreads: agent.config.cpuThreads,
@@ -171,6 +183,8 @@ process.on("message", async (input: any) => {
           );
         else if (event.startsWith("DISPATCHER_"))
           status("Сервер отклонил запрос. Проверьте ID и токен устройства.");
+        else if (event === "RECONNECT_WAIT")
+          status("Связь с сервером прервалась, переподключаемся…");
         else if (event === "CONNECTED") status();
       });
       agent.draining = drainId !== undefined;

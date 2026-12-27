@@ -115,10 +115,10 @@ func Open(path string, config Config) (*Store, error) {
 			return fail(e)
 		}
 	}
-	if version > 11 {
+	if version > 12 {
 		return fail(errors.New("unsupported database schema version"))
 	}
-	for i, name := range []string{"001_core.sql", "002_device_messages.sql", "003_transfers.sql", "004_models.sql", "005_admin.sql", "006_deleted_devices.sql", "007_deleted_sites.sql", "008_device_priority.sql", "009_catalog_pins.sql", "010_catalog_seeded.sql", "011_whisper_quality_catalog.sql"} {
+	for i, name := range []string{"001_core.sql", "002_device_messages.sql", "003_transfers.sql", "004_models.sql", "005_admin.sql", "006_deleted_devices.sql", "007_deleted_sites.sql", "008_device_priority.sql", "009_catalog_pins.sql", "010_catalog_seeded.sql", "011_whisper_quality_catalog.sql", "012_credential_transfers.sql"} {
 		if version >= i+1 {
 			continue
 		}
@@ -217,7 +217,7 @@ func (s *Store) CreateSite(ctx context.Context, name string, weight int, ops []s
 	}
 	seen := map[string]bool{}
 	for _, op := range ops {
-		if seen[op] || !contains([]string{"media.transcode", "media.transcribe", "media.subtitles", "media.generate", "diagnostics.collect"}, op) {
+		if seen[op] || !contains(knownSiteOperations, op) {
 			return v, problem(400, "INVALID_SITE", "Unknown or duplicate operation")
 		}
 		seen[op] = true
@@ -240,7 +240,7 @@ func (s *Store) SetSite(ctx context.Context, id string, enabled bool, weight int
 	if len(operations) == 1 {
 		seen := map[string]bool{}
 		for _, op := range operations[0] {
-			if seen[op] || !contains([]string{"media.transcode", "media.transcribe", "media.subtitles", "media.generate", "diagnostics.collect"}, op) {
+			if seen[op] || !contains(knownSiteOperations, op) {
 				return problem(400, "INVALID_SITE", "Unknown or duplicate operation")
 			}
 			seen[op] = true
@@ -297,7 +297,7 @@ func (s *Store) SetDevice(ctx context.Context, id string, enabled bool) error {
 	})
 }
 func (s *Store) checkCaps(caps []Capability) error {
-	if len(caps) > 4 {
+	if len(caps) > 5 {
 		return problem(400, "INVALID_CAPABILITIES", "Too many operations")
 	}
 	seen := map[string]bool{}

@@ -22,6 +22,12 @@ func compatible(r JobRequest, caps []Capability, online bool) bool {
 			}
 			continue
 		}
+		if r.Type == "social.publish.video" {
+			if contains(c.Formats, "mp4") {
+				return true
+			}
+			continue
+		}
 		if r.Type == "media.transcode" {
 			var p struct {
 				Profile struct {
@@ -737,7 +743,11 @@ func (s *Store) Capabilities(ctx context.Context, site string) (map[string]any, 
 			if op == "diagnostics.collect" {
 				continue
 			}
-			aggregated[op] = Capability{Code: op, RecognitionLanguages: []string{}, TranslationDirections: []Pair{}, Formats: []string{"text"}, Availability: "NOT_INSTALLED", ProfilePolicies: []string{}}
+			formats := []string{"text"}
+			if op == "social.publish.video" {
+				formats = []string{"mp4"}
+			}
+			aggregated[op] = Capability{Code: op, RecognitionLanguages: []string{}, TranslationDirections: []Pair{}, Formats: formats, Availability: "NOT_INSTALLED", ProfilePolicies: []string{}}
 		}
 		now := s.now()
 		for rows.Next() {

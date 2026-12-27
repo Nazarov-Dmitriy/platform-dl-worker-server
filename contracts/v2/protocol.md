@@ -74,6 +74,7 @@ artifact обязателен для AWAITING_PUBLICATION/PUBLISHING/SUCCEEDED/P
 | type | Обязательный результат | Дополнительное |
 | --- | --- | --- |
 | media.transcode | HLS, profile | subtitles: распознавание + отдельные переведённые дорожки |
+| social.publish.video | sendVideo, result.messageId | SOURCE + CREDENTIAL telegram.botToken; без HLS-артефакта |
 | media.transcribe | UTF-8 текст оригинала | Ничего; без таймкодов/перевода/говорящих |
 
 media.transcribe: источник FILE (аудио или контейнер сообщения), не HLS и не VTT.

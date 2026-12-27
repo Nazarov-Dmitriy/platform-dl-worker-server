@@ -86,7 +86,8 @@ function validateCiRepos(input) {
     return { ...entry, id };
   });
 }
-const launchDefaults = { autoConnect: false, ciAutoStart: true };
+const launchDefaults = { autoConnect: true, ciAutoStart: true };
+const launchPrefsVersion = 2;
 let launch = { ...launchDefaults };
 function validateLaunch(input) {
   if (!input || typeof input !== "object") throw Error("Некорректные настройки запуска.");
@@ -833,6 +834,13 @@ else {
       } catch {}
     }
     try { launch = validateLaunch(saved.launch || {}); } catch { launch = { ...launchDefaults }; }
+    // Older profiles wrote autoConnect:false with the previous default, so a
+    // normal window open sat idle until «Подключиться». Bring those in line once.
+    if (Object.keys(saved).length && (saved.launchPrefsVersion || 1) < launchPrefsVersion) {
+      launch = { ...launch, autoConnect: true };
+      saved = { ...saved, launch, launchPrefsVersion };
+      try { atomic("settings.json", JSON.stringify(saved, null, 2)); } catch {}
+    }
     // A Finder launch has no shell PATH; Homebrew installs must still be found.
     if (process.platform === "darwin") {
       refreshToolPath();
@@ -983,7 +991,7 @@ else {
     handle("processor:launch", (input) => {
       ensureConfigAvailable();
       launch = validateLaunch({ ...launch, ...input });
-      saved = { ...saved, launch };
+      saved = { ...saved, launch, launchPrefsVersion };
       atomic("settings.json", JSON.stringify(saved, null, 2));
       emit({ launch });
       return publicSettings();
@@ -1006,6 +1014,13 @@ else {
       const result = await dialog.showOpenDialog(window, {
         properties: ["openDirectory", "createDirectory"],
         title: "Рабочая папка обработки",
+      });
+      return result.canceled ? null : result.filePaths[0];
+    });
+    handle("processor:ci-reports-folder", async () => {
+      const result = await dialog.showOpenDialog(window, {
+        properties: ["openDirectory", "createDirectory"],
+        title: "Папка отчётов сборки",
       });
       return result.canceled ? null : result.filePaths[0];
     });

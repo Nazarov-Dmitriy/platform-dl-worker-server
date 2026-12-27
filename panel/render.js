@@ -169,6 +169,7 @@ const operations = {
   "media.subtitles": "Субтитры",
   "media.generate": "Генерация изображений",
   "diagnostics.collect": "Сбор ошибок",
+  "social.publish.video": "Публикация видео",
 };
 function renderJobs(target, jobs, hasSite) {
   if (!jobs.length)
@@ -310,6 +311,7 @@ const jobOperations = {
   "media.transcribe": "Распознавание речи",
   "media.subtitles": "Субтитры",
   "media.generate": "Генерация изображений",
+  "social.publish.video": "Публикация видео",
 };
 // Where the entry came from: the repository page carries the model card an
 // operator reads before adding or replacing anything.
