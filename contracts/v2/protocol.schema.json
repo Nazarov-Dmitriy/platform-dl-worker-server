@@ -2603,7 +2603,7 @@
                 "$ref": "#/$defs/OperationCapability"
               },
               "minItems": 0,
-              "maxItems": 5
+              "maxItems": 7
             },
             "usage": {
               "$ref": "#/$defs/Usage"
@@ -2788,7 +2788,7 @@
                 "$ref": "#/$defs/OperationCapability"
               },
               "minItems": 0,
-              "maxItems": 5
+              "maxItems": 7
             }
           },
           "required": [

@@ -134,6 +134,7 @@ func fullDeviceCaps() []Capability {
 		{Code: "media.subtitles", RecognitionLanguages: []string{"ru"}, TranslationDirections: []Pair{}, AutoDetect: true, Formats: []string{"vtt"}, Availability: "ONLINE", ProfilePolicies: []string{}, InputKinds: []string{"video"}},
 		generationTestCaps(model)[0],
 		socialCaps()[0],
+		{Code: "social.prepare.video", RecognitionLanguages: []string{}, TranslationDirections: []Pair{}, Formats: []string{"mp4"}, Availability: "ONLINE", ProfilePolicies: []string{}},
 	}
 }
 
@@ -158,7 +159,7 @@ func TestAdminDeviceListAcceptsFiveOperationsIncludingSocial(t *testing.T) {
 	if e := json.NewDecoder(resp.Body).Decode(&page); e != nil {
 		t.Fatal(e)
 	}
-	if len(page.Items) != 1 || page.Items[0].ID != device.ID || len(page.Items[0].Capabilities) != 5 {
+	if len(page.Items) != 1 || page.Items[0].ID != device.ID || len(page.Items[0].Capabilities) != 6 {
 		t.Fatalf("%+v", page)
 	}
 }

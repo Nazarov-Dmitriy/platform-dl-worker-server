@@ -276,7 +276,7 @@ def build():
                               "architecture": {"enum": ["amd64", "arm64"]},
                               "memoryBytes": BYTES, "cpuCores": {"type": "integer", "minimum": 1},
                               "accelerators": arr(TEXT, 0, 10, True),
-                              "capabilities": arr(ref("OperationCapability"), 0, 3),
+                              "capabilities": arr(ref("OperationCapability"), 0, 7),
                               "usage": ref("Usage"), "active": arr(obj(assignment), 0, 64)}), "UP"),
         "session.welcome": (obj({"sessionId": UUID, "dispatcherEpoch": UUID,
                                  "heartbeatSeconds": {"type": "integer", "minimum": 1, "maximum": 300},
@@ -285,7 +285,7 @@ def build():
         # The catalog the device may install from. Sent once the session opens
         # and again whenever an operator changes it, so one handler covers both.
         "catalog.offer": (obj({"models": arr(ref("ModelEntry"), 0, 100)}), "DOWN"),
-        "device.heartbeat": (obj({"usage": ref("Usage"), "capabilities": arr(ref("OperationCapability"), 0, 3)}), "UP"),
+        "device.heartbeat": (obj({"usage": ref("Usage"), "capabilities": arr(ref("OperationCapability"), 0, 7)}), "UP"),
         "job.offer": (obj({**assignment, "offerExpiresAt": DATE, "job": ref("JobRequest")}), "DOWN"),
         "job.accept": (obj(assignment), "UP"),
         "job.decline": (obj({**assignment, "error": ref("Error")}), "UP"),

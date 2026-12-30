@@ -299,7 +299,7 @@ func (s *Store) SetDevice(ctx context.Context, id string, enabled bool) error {
 	})
 }
 func (s *Store) checkCaps(caps []Capability) error {
-	if len(caps) > 5 {
+	if len(caps) > 7 {
 		return problem(400, "INVALID_CAPABILITIES", "Too many operations")
 	}
 	seen := map[string]bool{}
