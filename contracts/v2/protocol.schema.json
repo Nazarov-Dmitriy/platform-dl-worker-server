@@ -1894,7 +1894,7 @@
             "$ref": "#/$defs/OperationCapability"
           },
           "minItems": 0,
-          "maxItems": 4
+          "maxItems": 5
         },
         "diagnosticsCollect": {
           "type": "boolean"
@@ -4329,7 +4329,7 @@
             "$ref": "#/$defs/OperationCapability"
           },
           "minItems": 0,
-          "maxItems": 4
+          "maxItems": 5
         },
         "os": {
           "enum": [

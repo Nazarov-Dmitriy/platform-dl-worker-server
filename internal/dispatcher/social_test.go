@@ -125,3 +125,58 @@ func testSocialCredentialOutcome(t *testing.T, expire bool) {
 		t.Fatalf("done: %v %+v", e, got)
 	}
 }
+
+func fullDeviceCaps() []Capability {
+	model := generationTestModel("full-device")
+	return []Capability{
+		{Code: "media.transcode", RecognitionLanguages: []string{}, TranslationDirections: []Pair{}, Formats: []string{"hls"}, Availability: "ONLINE", ProfilePolicies: []string{"X264_EXACT"}},
+		{Code: "media.transcribe", RecognitionLanguages: []string{"ru"}, TranslationDirections: []Pair{}, AutoDetect: true, Formats: []string{"text"}, Availability: "ONLINE", ProfilePolicies: []string{}},
+		{Code: "media.subtitles", RecognitionLanguages: []string{"ru"}, TranslationDirections: []Pair{}, AutoDetect: true, Formats: []string{"vtt"}, Availability: "ONLINE", ProfilePolicies: []string{}, InputKinds: []string{"video"}},
+		generationTestCaps(model)[0],
+		socialCaps()[0],
+	}
+}
+
+func TestAdminDeviceListAcceptsFiveOperationsIncludingSocial(t *testing.T) {
+	srv, s := adminServer(t)
+	device, e := s.CreateDevice(testContext, "pc", fullDeviceCaps())
+	if e != nil {
+		t.Fatal(e)
+	}
+	owner, _ := login(t, srv, "owner", "owner-password-1")
+	resp := adminDo(t, owner, "GET", srv.URL+"/api/v2/admin/devices", "", nil)
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("list devices %d", resp.StatusCode)
+	}
+	var page struct {
+		Items []struct {
+			ID           string       `json:"id"`
+			Capabilities []Capability `json:"capabilities"`
+		} `json:"items"`
+	}
+	if e := json.NewDecoder(resp.Body).Decode(&page); e != nil {
+		t.Fatal(e)
+	}
+	if len(page.Items) != 1 || page.Items[0].ID != device.ID || len(page.Items[0].Capabilities) != 5 {
+		t.Fatalf("%+v", page)
+	}
+}
+
+func TestSiteCapabilitiesIncludeSocialPublish(t *testing.T) {
+	s, _, _ := openTest(t)
+	site, e := s.CreateSite(testContext, "social-site", 1, []string{
+		"media.transcode", "media.transcribe", "media.subtitles", "media.generate", "social.publish.video",
+	})
+	if e != nil {
+		t.Fatal(e)
+	}
+	body, e := s.Capabilities(testContext, site.ID)
+	if e != nil {
+		t.Fatal(e)
+	}
+	ops := body["operations"].([]Capability)
+	if len(ops) != 5 || ops[4].Code != "social.publish.video" {
+		t.Fatalf("%+v", ops)
+	}
+}
