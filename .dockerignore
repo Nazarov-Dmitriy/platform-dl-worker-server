@@ -17,3 +17,10 @@ deploy/releases
 **/.bootstrap-password
 **/initial-owner-password
 **/tls
+
+deploy/social-reserve/worker-config.json
+deploy/social-reserve/publishing-bot-token
+deploy/social-reserve/worker-state/
+deploy/social-reserve/bot-state/
+deploy/social-reserve/media/
+deploy/social-reserve/.reserve.lock

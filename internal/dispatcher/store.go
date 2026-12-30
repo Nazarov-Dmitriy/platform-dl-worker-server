@@ -24,6 +24,8 @@ import (
 var migrations embed.FS
 
 type Config struct {
+	SocialReserveDeviceID   string
+	SocialReserveBotID      string
 	PrivateHTTPStorageSites map[string]bool
 	HeartbeatInterval       time.Duration
 	StopSafety              time.Duration
@@ -48,7 +50,7 @@ func (c Config) validate() error {
 	if c.HeartbeatInterval < time.Second || c.HeartbeatInterval > 300*time.Second || c.StopSafety < time.Second || c.StopSafety > 60*time.Second || c.LeaseTTL > 3600*time.Second || c.LeaseTTL <= c.HeartbeatInterval+c.StopSafety || c.HeartbeatInterval%time.Second != 0 || c.LeaseTTL%time.Second != 0 || c.StopSafety%time.Second != 0 || c.OfferTTL <= 0 || c.LeaseTTL < 10*time.Second || c.OnlineTTL <= 0 || c.AdmissionStable < 0 || c.QueueDelay <= 0 || c.HistoryDays < 1 || c.AuditDays < 1 || c.ExecutorAttempts < 1 || c.CPUThreshold <= 0 || c.CPUThreshold > 100 || c.MemoryThreshold <= 0 || c.MemoryThreshold > 100 || c.DiskThreshold <= 0 || c.DiskThreshold > 100 || c.MinimumFreeMemory < 0 {
 		return errors.New("invalid dispatcher configuration")
 	}
-	return nil
+	return c.validateSocialReserve()
 }
 
 type Store struct {

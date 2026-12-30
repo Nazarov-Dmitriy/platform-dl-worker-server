@@ -1,0 +1,23 @@
+name: lright-media-worker
+services:
+  worker:
+    build:
+      context: ../..
+      dockerfile: deploy/social-reserve/Dockerfile
+      args:
+        WITH_FFMPEG: "1"
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        export PROCESSOR_TOKEN="$$(cat /config/device-token)"
+        exec node dist/main.js /config/worker-config.json --managed-vps
+    user: "1000:1000"
+    restart: unless-stopped
+    volumes:
+      - /opt/lright-media-worker/config:/config:ro
+      - /opt/lright-media-worker/state:/worker-state
+      - /opt/lright-media-worker/media:/media
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]

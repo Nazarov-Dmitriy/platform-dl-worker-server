@@ -1,0 +1,7 @@
+.env
+worker-config.json
+publishing-bot-token
+bot-state/
+worker-state/
+media/
+.reserve.lock

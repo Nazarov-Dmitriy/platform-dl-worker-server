@@ -278,11 +278,74 @@ test("extract treats a later success of the same plan as the earlier failure", (
   assert.match(result.stdout, /^result:Failed$/m);
   assert.match(result.stdout, /^job:test$/m);
 });
+function runExtract(dir) {
+  const { spawnSync } = require("node:child_process");
+  const path = require("node:path");
+  const script = path.join(__dirname, "../desktop/ci-extract.py");
+  for (const [cmd, ...args] of [["py", "-3"], ["python3"], ["python"]]) {
+    const result = spawnSync(cmd, [...args, script, dir], { encoding: "utf8", windowsHide: true });
+    if (result.error && result.error.code === "ENOENT") continue;
+    return result;
+  }
+  assert.fail("python3 not found");
+}
+
+test("extract report is the surefire failure without passing tests or step log", () => {
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const path = require("node:path");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ci-extract-"));
+  const reports = path.join(dir, "_work", "LRIGHT-server", "target", "surefire-reports");
+  fs.mkdirSync(reports, { recursive: true });
+  fs.mkdirSync(path.join(dir, "_diag", "blocks"), { recursive: true });
+  fs.writeFileSync(path.join(reports, "ChannelPostPublishedScenarioTest.txt"), [
+    "-------------------------------------------------------------------------------",
+    "Test set: ru.dmitriy.server.web_services.channel.notification.publication.ChannelPostPublishedScenarioTest",
+    "-------------------------------------------------------------------------------",
+    "Tests run: 6, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 0.500 s <<< FAILURE! -- in ru.dmitriy.server.web_services.channel.notification.publication.ChannelPostPublishedScenarioTest",
+    "ru.dmitriy.server.web_services.channel.notification.publication.ChannelPostPublishedScenarioTest.diagnosticAllowsSampleWhenPostIsMissing -- Time elapsed: 0.006 s <<< FAILURE!",
+    "org.opentest4j.AssertionFailedError: expected: <null> but was: <NotificationImage[url=https://example.test/api/notifications/public/diagnostic-cover.jpg]>",
+    "	at org.junit.jupiter.api.Assertions.assertNull(Assertions.java:297)",
+    "",
+  ].join("\n"));
+  fs.writeFileSync(path.join(reports, "TEST-ChannelPostPublishedScenarioTest.xml"), [
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+    "<testsuite name=\"ChannelPostPublishedScenarioTest\" tests=\"6\" failures=\"1\">",
+    "  <testcase classname=\"ru.dmitriy.server.web_services.channel.notification.publication.ChannelPostPublishedScenarioTest\" name=\"diagnosticAllowsSampleWhenPostIsMissing\">",
+    "    <failure message=\"expected: &lt;null&gt; but was: &lt;NotificationImage[...]&gt;\">duplicate xml body</failure>",
+    "  </testcase>",
+    "</testsuite>",
+    "",
+  ].join("\n"));
+  fs.writeFileSync(path.join(reports, "ProgressServiceImplTest.txt"), "Tests run: 13, Failures: 0, Errors: 0, Skipped: 0\n");
+  fs.writeFileSync(path.join(dir, "_diag", "blocks", "1.log"), [
+    "[INFO] Tests run: 13, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 3.466 s -- in ru.dmitriy.server.web_services.shared.progress.service.ProgressServiceImplTest",
+    "[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.207 s -- in ru.dmitriy.server.websocket.WsOriginPolicyTest",
+    "[ERROR] Surefire is going to kill self fork JVM. The exit has elapsed 30 seconds after System.exit(0).",
+    "[INFO] Results:",
+    "[ERROR] Failures:",
+    "[ERROR]   ChannelPostPublishedScenarioTest.diagnosticAllowsSampleWhenPostIsMissing:135 expected: <null>",
+    "",
+  ].join("\n"));
+  fs.writeFileSync(path.join(dir, "_diag", "Runner_test.log"), "WRITE LINE: Job test completed with result: Failed\n");
+  const result = runExtract(dir);
+  assert.equal(result.status, 0, result.stderr || result.error?.message);
+  assert.match(result.stdout, /^result:Failed$/m);
+  assert.match(result.stdout, /=== Tests ===/);
+  assert.match(result.stdout, /diagnosticAllowsSampleWhenPostIsMissing/);
+  assert.match(result.stdout, /surefire-reports\/ChannelPostPublishedScenarioTest\.txt/);
+  assert.doesNotMatch(result.stdout, /=== Log ===/);
+  assert.doesNotMatch(result.stdout, /ProgressServiceImplTest/);
+  assert.doesNotMatch(result.stdout, /Surefire is going to kill/);
+  assert.doesNotMatch(result.stdout, /duplicate xml body/);
+});
+
 test("extract script prefers checkstyle and surefire reports over runner worker json", () => {
   assert.match(EXTRACT, /checkstyle-result\.xml/);
   assert.match(EXTRACT, /surefire-reports/);
   assert.match(EXTRACT, /Не удалось найти причину в checkstyle/);
   assert.match(EXTRACT, /plan_outcome/);
+  assert.match(EXTRACT, /collect_tests/);
 });
 test("shell scripts have valid Bash syntax", () => {
   const { spawnSync } = require("node:child_process");

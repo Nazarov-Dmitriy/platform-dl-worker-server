@@ -1,0 +1,71 @@
+name: LRIGHT Media Worker VPS
+run-name: Deploy Media Worker for operation ${{ inputs.operation_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation_id:
+        required: true
+        type: string
+      service_id:
+        required: true
+        type: string
+      host:
+        required: true
+        type: string
+      template:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+concurrency:
+  group: media-worker-service-${{ inputs.service_id }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: infrastructure
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Deploy prepared Media Worker VPS
+        shell: bash
+        env:
+          HOST: ${{ inputs.host }}
+          TEMPLATE: ${{ inputs.template }}
+          OPERATION: ${{ inputs.operation_id }}
+          SERVICE: ${{ inputs.service_id }}
+          KNOWN_HOSTS: ${{ secrets.INFRA_SSH_KNOWN_HOSTS }}
+          DEPLOY_KEY: ${{ secrets.INFRA_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          [[ "$TEMPLATE" == MEDIA_WORKER && "$HOST" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]
+          [[ "$OPERATION" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ && "$SERVICE" =~ ^[0-9]{1,32}$ ]]
+          [[ -n "$KNOWN_HOSTS" && -n "$DEPLOY_KEY" ]]
+          umask 077
+          ssh_dir="$(mktemp -d)"
+          trap 'rm -f -- "$ssh_dir/key" "$ssh_dir/known_hosts"; rmdir -- "$ssh_dir"' EXIT
+          printf '%s\n' "$KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+          printf '%s\n' "$DEPLOY_KEY" > "$ssh_dir/key"
+          args=(-o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes
+                -o "UserKnownHostsFile=$ssh_dir/known_hosts" -i "$ssh_dir/key")
+          target="lright-worker@$HOST"
+          ssh "${args[@]}" "$target" "/opt/lright-media-worker/check-identity '$OPERATION' '$SERVICE'"
+          git archive --format=tar HEAD processor contracts panel deploy/social-reserve deploy/media-vps |
+            ssh "${args[@]}" "$target" 'mkdir -p /opt/lright-media-worker/release && tar -xf - -C /opt/lright-media-worker/release'
+          ssh "${args[@]}" "$target" bash -se <<'REMOTE'
+          cd /opt/lright-media-worker
+          test ! -e state/drain
+          compose=release/deploy/media-vps/compose.yaml
+          docker compose -f "$compose" up -d --no-recreate --build
+          for attempt in {1..30}; do
+              if test -n "$(find state/vps-status -mmin -1 -type f -print 2>/dev/null)" &&
+                 grep -Fxq ready state/vps-status; then
+                  exit 0
+              fi
+              sleep 3
+          done
+          exit 1
+          REMOTE

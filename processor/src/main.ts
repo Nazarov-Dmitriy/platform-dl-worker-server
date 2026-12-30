@@ -4,6 +4,7 @@ import { lockInstance } from "./instance.js";
 import { Agent } from "./agent.js";
 import { Resources } from "./resources.js";
 import { doctor } from "./doctor.js";
+import { writeVpsStatus } from "./vps-status.js";
 async function main() {
   const path = process.argv[2];
   if (path === "--doctor" || (process.argv.includes("--doctor") && !path)) {
@@ -24,7 +25,12 @@ async function main() {
   }
   const config = loadConfig(path);
   const bind = process.argv[3] === "--bind-work-volume";
-  if (process.argv[3] && !bind) throw new Error("UNKNOWN_ARGUMENT");
+  const reserve = process.argv[3] === "--reserve-social";
+  const managed = process.argv[3] === "--managed-vps";
+  if (process.argv[3] && !bind && !reserve && !managed) throw new Error("UNKNOWN_ARGUMENT");
+  if (reserve && (config.testExecutor || !process.env.TELEGRAM_BOT_API_URL ||
+    !/^[1-9][0-9]{0,15}$/.test(process.env.LOCAL_BOT_API_BOT_ID ?? "")))
+    throw new Error("RESERVE_REQUIRES_LOCAL_TELEGRAM_BOT_API");
   const token = process.env.PROCESSOR_TOKEN;
   if (!bind && (!token || /\s/.test(token)))
     throw new Error("PROCESSOR_TOKEN_REQUIRED");
@@ -49,12 +55,19 @@ async function main() {
       unlock();
       return;
     }
-    agent = new Agent(config, token!, journal);
+    agent = new Agent(config, token!, journal, console.log, reserve ? {
+      finished: (ok) => {
+        if (!ok) process.exitCode = 1;
+        void stop();
+      },
+    } : undefined, managed);
   } catch (e) {
     unlock();
     throw e;
   }
+  const statusTimer = managed ? setInterval(() => writeVpsStatus(agent), 2000) : undefined;
   const stop = async () => {
+    clearInterval(statusTimer);
     await agent.close();
     unlock();
   };
@@ -63,6 +76,7 @@ async function main() {
   try {
     agent.start();
   } catch (e) {
+    clearInterval(statusTimer);
     await agent.close();
     unlock();
     throw e;

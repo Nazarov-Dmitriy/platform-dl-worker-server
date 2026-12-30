@@ -682,6 +682,10 @@
                 "platform": {
                   "const": "telegram"
                 },
+                "botId": {
+                  "type": "string",
+                  "pattern": "^[1-9][0-9]{0,15}$"
+                },
                 "publish": {
                   "type": "object",
                   "properties": {

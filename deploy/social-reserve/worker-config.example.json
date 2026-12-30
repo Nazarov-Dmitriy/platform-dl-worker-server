@@ -1,0 +1,11 @@
+{
+  "url": "wss://dispatcher.example.com/api/v2/device/connect",
+  "deviceId": "00000000-0000-4000-8000-000000000001",
+  "stateDir": "/worker-state",
+  "workDir": "/media",
+  "maxParallel": 1,
+  "reserveMemoryBytes": 134217728,
+  "taskMemoryBytes": 67108864,
+  "reserveDiskBytes": 2147483648,
+  "threshold": 90
+}

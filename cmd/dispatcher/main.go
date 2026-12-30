@@ -85,6 +85,8 @@ func run(args []string) error {
 		*password = value
 	}
 	config := dispatcher.DefaultConfig()
+	config.SocialReserveDeviceID = os.Getenv("DISPATCHER_SOCIAL_RESERVE_DEVICE_ID")
+	config.SocialReserveBotID = os.Getenv("DISPATCHER_SOCIAL_RESERVE_BOT_ID")
 	if e := config.SetPrivateHTTPStorageSites(os.Getenv("DISPATCHER_PRIVATE_HTTP_STORAGE_SITES")); e != nil {
 		return e
 	}

@@ -281,8 +281,16 @@ func (s *Store) Offer(ctx context.Context, p Principal, session string) (*Offer,
 		if e != nil {
 			return e
 		}
+		reserve := p.ID == s.config.SocialReserveDeviceID
+		var botBusy bool
+		if s.config.SocialReserveDeviceID != "" {
+			botBusy, e = s.botAttemptActive(tx, !reserve)
+			if e != nil {
+				return e
+			}
+		}
 		// FIFO within each compatible site's backlog; incompatible head entries do not block it.
-		rows, e := tx.Query("SELECT j.seq,j.site_id,j.id,j.request,s.weight FROM jobs j JOIN sites s ON s.id=j.site_id WHERE j.status='QUEUED' ORDER BY j.seq")
+		rows, e := tx.Query("SELECT j.seq,j.site_id,j.id,j.request,s.weight,j.created_at FROM jobs j JOIN sites s ON s.id=j.site_id WHERE j.status='QUEUED' ORDER BY j.seq")
 		if e != nil {
 			return e
 		}
@@ -290,7 +298,8 @@ func (s *Store) Offer(ctx context.Context, p Principal, session string) (*Offer,
 		for rows.Next() {
 			var c candidate
 			var raw []byte
-			if e = rows.Scan(&c.seq, &c.site, &c.id, &raw, &c.weight); e != nil {
+			var created int64
+			if e = rows.Scan(&c.seq, &c.site, &c.id, &raw, &c.weight, &created); e != nil {
 				rows.Close()
 				return e
 			}
@@ -299,6 +308,11 @@ func (s *Store) Offer(ctx context.Context, p Principal, session string) (*Offer,
 				return e
 			}
 			if c.request.Type == "media.generate" && generationBusy > 0 {
+				continue
+			}
+			ownedBot := belongsToReserveBot(c.request, s.config.SocialReserveBotID)
+			if reserve && (!ownedBot || botBusy || created > now.Add(-socialReserveDelay).UnixMilli()) ||
+				!reserve && botBusy && ownedBot {
 				continue
 			}
 			if _, ok := candidates[c.site]; !ok && compatible(c.request, caps, true) && usage.FreeDiskBytes >= c.request.Source.Bytes && usage.FreeDiskBytes-c.request.Source.Bytes >= c.request.MaxOutputBytes && !preferredCanRun(preferred, c.request) {
@@ -543,7 +557,24 @@ func (s *Store) Fail(ctx context.Context, p Principal, session string, f Fence, 
 		return s.closeAssignment(tx, &r, a, status, &cause, now)
 	})
 }
+func socialCredentialGranted(tx *sql.Tx, a assignment, r *jobRow) (bool, error) {
+	if r.request.Type != "social.publish.video" || a.id == "" {
+		return false, nil
+	}
+	var granted bool
+	err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM transfers t JOIN transfer_pages p ON p.request_id=t.id WHERE t.job_seq=? AND t.assignment_id=? AND t.kind='CREDENTIAL')", r.seq, a.id).Scan(&granted)
+	return granted, err
+}
+
 func (s *Store) closeAssignment(tx *sql.Tx, r *jobRow, a assignment, status string, cause *APIError, now time.Time) error {
+	granted, err := socialCredentialGranted(tx, a, r)
+	if err != nil {
+		return err
+	}
+	if granted {
+		status = "FAILED"
+		cause = &APIError{Code: "OUTCOME_UNKNOWN", Message: "Telegram publication may already have been sent", Permanent: true}
+	}
 	if _, e := tx.Exec("UPDATE assignments SET state='CLOSED' WHERE id=?", a.id); e != nil {
 		return e
 	}
@@ -557,7 +588,7 @@ func (s *Store) closeAssignment(tx *sql.Tx, r *jobRow, a assignment, status stri
 		r.view.Steps = []Step{}
 	} else if status == "FAILED" {
 		r.view.Error = cause
-		r.view.ManualEntryOffered = r.request.Type != "media.transcode"
+		r.view.ManualEntryOffered = r.request.Type != "media.transcode" && r.request.Type != "social.publish.video"
 	}
 	if status == "RELEASED" {
 		var id string
@@ -675,6 +706,15 @@ func (s *Store) Control(ctx context.Context, site, id, kind string, raw []byte) 
 		}
 		if r.view.Status == "PUBLISHING" {
 			return problem(409, "PUBLICATION_IN_PROGRESS", "Publication is already being committed")
+		}
+		if r.assignment.Valid {
+			granted, err := socialCredentialGranted(tx, assignment{id: r.assignment.String}, &r)
+			if err != nil {
+				return err
+			}
+			if granted {
+				return problem(409, "PUBLICATION_IN_PROGRESS", "Telegram publication may already have been sent")
+			}
 		}
 		if kind == "release" && r.view.Status == "AWAITING_PUBLICATION" {
 			r.view.Actionable = false
@@ -848,11 +888,11 @@ func (s *Store) Capabilities(ctx context.Context, site string) (map[string]any, 
 		}
 		body := encode(out)
 		result = map[string]any{
-			"protocolVersion":     "2.0",
-			"revision":            digest(body),
-			"checkedAt":           stamp(now),
-			"operations":          out,
-			"diagnosticsCollect":  contains(allowed, "diagnostics.collect"),
+			"protocolVersion":    "2.0",
+			"revision":           digest(body),
+			"checkedAt":          stamp(now),
+			"operations":         out,
+			"diagnosticsCollect": contains(allowed, "diagnostics.collect"),
 		}
 		if e = s.validator.Check("Capabilities", encode(result)); e != nil {
 			return problem(503, "CAPABILITIES_TOO_LARGE", "Capability catalogue exceeds wire limits")

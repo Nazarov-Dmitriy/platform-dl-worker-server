@@ -1,0 +1,10 @@
+[Unit]
+Description=Check the LRIGHT Telegram video queue for reserve work
+
+[Timer]
+OnBootSec=1min
+OnUnitInactiveSec=1min
+Unit=lright-social-reserve.service
+
+[Install]
+WantedBy=timers.target

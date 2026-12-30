@@ -548,7 +548,7 @@ class CiRunner extends EventEmitter {
     if (key !== ":" && this.reportKey === key) return;
     this.reportBusy = true;
     try {
-      const extracted = await this.run(command(settings, EXTRACT, [], this.platform), { timeout: 20000, outputLimit: 262144, outputMode: "head" });
+      const extracted = await this.run(command(settings, EXTRACT, [], this.platform), { timeout: 60000, outputLimit: 262144, outputMode: "head" });
       const parsed = parseExtractOutput(extracted?.output || "");
       // Extract sees the whole plan: a later Succeeded job must not hide an earlier Failed.
       const result = parsed.result || hint.result;

@@ -36,6 +36,7 @@ import {
 } from "./transfer.js";
 import { sha256Canonical } from "./jcs.js";
 import { sendTelegramVideo } from "./telegram.js";
+import { vpsDrainRequested } from "./vps-status.js";
 import { lookupCatalog, type ModelEntry } from "./catalog.js";
 import {
   activateModel,
@@ -106,11 +107,15 @@ export class Agent {
   chain: Promise<void> = Promise.resolve();
   commandChain: Promise<void> = Promise.resolve();
   closePromise?: Promise<void>;
+  private readonly reserveIdleUntil = Date.now() + 120_000;
+  private reserveAccepted = false;
   constructor(
     readonly config: Config,
     readonly token: string,
     readonly journal: Journal,
     readonly log: (event: string) => void = console.log,
+    readonly reserve?: { finished: (ok: boolean) => void },
+    readonly managedVps = false,
   ) {
     const applied = journal.state.appliedSettings as any;
     if (applied) {
@@ -126,6 +131,9 @@ export class Agent {
         applied.diskThresholdPercent,
       );
     }
+    this.reserveAccepted = Boolean(reserve && (journal.state.attempts.length || journal.state.outbox.some(
+      (entry) => ["job.done", "job.failed", "job.stopped"].includes(entry.type),
+    )));
     this.resources = new Resources(config, journal);
     this.diagnostics = new DiagnosticsSpool(config.stateDir, config.deviceId);
     this.ffmpeg = hasBin(config.ffmpeg) && hasBin(config.ffprobe);
@@ -216,7 +224,7 @@ export class Agent {
       availability: "ONLINE",
       profilePolicies: [],
     });
-    return out;
+    return this.reserve ? out.filter((cap) => cap.code === "social.publish.video") : out;
   }
   hasRecognition() {
     return this.journal.state.models.some(
@@ -239,7 +247,8 @@ export class Agent {
   }
   usage() {
     const usage = this.resources.sample();
-    if (this.draining || this.localPaused) {
+    if (this.reserve) usage.availableSlots = this.reserveAccepted ? 0 : Math.min(usage.availableSlots, 1);
+    if (this.draining || this.localPaused || (this.managedVps && vpsDrainRequested(this.config.stateDir))) {
       usage.availableSlots = 0;
       usage.paused = true;
     }
@@ -390,6 +399,15 @@ export class Agent {
       if (b.jobId !== b.job.id) throw new Error("OFFER_JOB_MISMATCH");
       const usage = this.usage();
       const job = b.job;
+      if (this.reserve && (job.type !== "social.publish.video" || this.reserveAccepted ||
+        job.params?.botId !== process.env.LOCAL_BOT_API_BOT_ID)) {
+        this.queue(frame("job.decline", {
+          jobId: b.jobId,
+          fence: b.fence,
+          error: { code: "RESOURCES_UNAVAILABLE", message: "Reserve processor is unavailable", permanent: false },
+        }));
+        return;
+      }
       const selectedGeneration =
         job.type === "media.generate" &&
         this.journal.state.models.find(
@@ -480,6 +498,7 @@ export class Agent {
         transferAbort: new AbortController(),
       };
       this.running.set(id, r);
+      if (this.reserve) this.reserveAccepted = true;
       r.lease.sent(accept.messageId);
       this.send(accept);
       return;
@@ -1368,6 +1387,9 @@ export class Agent {
     }
     if (r.ending) throw new Error("STOPPED");
     const token = r.secrets.find((s) => s.name === "telegram.botToken")!.value;
+    if (this.reserve && token.split(":")[0] !== process.env.LOCAL_BOT_API_BOT_ID) {
+      throw new Error("RESERVE_BOT_OWNERSHIP_MISMATCH");
+    }
     const publish = job.params?.publish || {};
     r.stage = "SENDING";
     r.progress = 0.8;
@@ -1498,6 +1520,16 @@ export class Agent {
   }
   tick() {
     if (this.closing) return;
+    if (this.reserve && this.running.size === 0 && this.journal.state.attempts.length === 0) {
+      if (this.reserveAccepted && this.journal.state.outbox.length === 0) {
+        this.reserve.finished(true);
+        return;
+      }
+      if (!this.reserveAccepted && Date.now() >= this.reserveIdleUntil) {
+        this.reserve.finished(this.session);
+        return;
+      }
+    }
     try {
       if (this.journal.state.lastCleanupDate !== utcDate()) this.sweep();
       for (const r of this.running.values()) {
@@ -1552,6 +1584,16 @@ export class Agent {
       this.log("STOPPED");
     })();
     return this.closePromise;
+  }
+
+  vpsStatus() {
+    const draining = vpsDrainRequested(this.config.stateDir);
+    const ready = this.session && !this.closing && this.usage().workDiskAvailable &&
+      !this.usage().paused && this.caps().some((cap) =>
+        cap.code === "media.transcode" && cap.availability === "ONLINE");
+    const idle = this.running.size === 0 && this.journal.state.attempts.length === 0 &&
+      this.journal.state.outbox.every((frame) => !frame.body.fence);
+    return draining ? idle ? "drained" : "draining" : ready ? "ready" : "unavailable";
   }
 }
 async function applyConfigure(agent: Agent, settings: any) {

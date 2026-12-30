@@ -35,7 +35,9 @@ NOISE = re.compile(
     r"Current state: job state|"
     r"Update job result with current step|"
     r"Processing step: DisplayName=|"
-    r"##\[error\]Process completed with exit code",
+    r"##\[error\]Process completed with exit code|"
+    r"Surefire is going to kill self fork JVM|"
+    r"^\[INFO\] (Tests run:|Running |-+$)",
     re.I,
 )
 SIGNAL = re.compile(
@@ -66,11 +68,19 @@ REDACT = re.compile(r"(?i)(token|password|authorization|secret|api[_-]?key)[\"'\
 
 def shorten(path):
     text = str(path or "").replace("\\", "/")
-    for marker in ("/src/", "/src\\"):
-        idx = text.lower().find(marker.replace("\\", "/"))
+    lower = text.lower()
+    for marker in ("/surefire-reports/", "/src/"):
+        idx = lower.find(marker)
         if idx >= 0:
             return text[idx + 1 :]
-    return text[-180:]
+    name = os.path.basename(text)
+    return name or text[-180:]
+
+
+def surefire_stem(path):
+    name = os.path.basename(path)
+    name = re.sub(r"(?i)^TEST-", "", name)
+    return os.path.splitext(name)[0].lower()
 
 
 def read_text(path, limit=2_000_000):
@@ -277,6 +287,32 @@ def plan_outcome(root):
     return last_result, last_job
 
 
+def collect_tests(files):
+    tests = []
+    txt_stems = set()
+    surefire = files["surefire"]
+    for path in surefire:
+        if not path.lower().endswith(".txt"):
+            continue
+        chunk = parse_surefire_txt(path)
+        if not chunk:
+            continue
+        tests.extend(chunk)
+        txt_stems.add(surefire_stem(path))
+    for path in surefire:
+        if not path.lower().endswith(".xml"):
+            continue
+        if surefire_stem(path) in txt_stems:
+            continue
+        tests.extend(parse_junit(path))
+    surefire_set = set(surefire)
+    for path in files["junit"]:
+        if path in surefire_set:
+            continue
+        tests.extend(parse_junit(path))
+    return tests
+
+
 def summarize(root):
     files = walk_files(root)
     sections = []
@@ -285,23 +321,16 @@ def summarize(root):
         checkstyle.extend(parse_checkstyle(path))
     if checkstyle:
         sections.append(["=== Checkstyle ===", *checkstyle])
-    tests = []
-    for path in files["surefire"]:
-        if path.lower().endswith(".txt"):
-            tests.extend(parse_surefire_txt(path))
-        else:
-            tests.extend(parse_junit(path))
-    for path in files["junit"]:
-        if path in files["surefire"]:
-            continue
-        tests.extend(parse_junit(path))
+    tests = collect_tests(files)
     if tests:
         sections.append(["=== Tests ===", *tests])
-    log_lines = parse_blocks(files["blocks"])
-    if not log_lines and not sections:
-        log_lines = fallback_block_tail(files["blocks"])
-    if log_lines:
-        sections.append(["=== Log ===", *log_lines])
+    # Step logs are huge Maven noise. Use them only when reports did not explain the failure.
+    if not sections:
+        log_lines = parse_blocks(files["blocks"])
+        if not log_lines:
+            log_lines = fallback_block_tail(files["blocks"])
+        if log_lines:
+            sections.append(["=== Log ===", *log_lines])
     if not sections:
         return (
             "Не удалось найти причину в checkstyle/surefire/junit. "

@@ -60,6 +60,7 @@ func HandlerWithSecureCookies(s *Store, secure bool) http.Handler {
 		h.failure(w, problem(404, "NOT_FOUND", "Unknown site endpoint"))
 	}))
 	h.mux.HandleFunc("GET /api/v2/device/connect", h.deviceConnect)
+	h.mux.HandleFunc("GET /api/v2/device/social-reserve", h.socialReserveDemand)
 	h.addAdminRoutes()
 	h.mux.HandleFunc("/api/v2/admin/", func(w http.ResponseWriter, r *http.Request) {
 		h.failure(w, problem(404, "NOT_FOUND", "Unknown admin endpoint"))

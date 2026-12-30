@@ -3,6 +3,7 @@ package dispatcher
 import (
 	"encoding/json"
 	"testing"
+	"time"
 )
 
 func socialCaps() []Capability {
@@ -28,7 +29,16 @@ func jsonUnmarshalSocial(t *testing.T, j *JobRequest) error {
 }
 
 func TestSocialPublishAcceptsTypeAndCredentialGrant(t *testing.T) {
-	s, _, _ := openTest(t)
+	testSocialCredentialOutcome(t, false)
+}
+
+func TestSocialPublishDoesNotRequeueAfterCredentialGrant(t *testing.T) {
+	testSocialCredentialOutcome(t, true)
+}
+
+func testSocialCredentialOutcome(t *testing.T, expire bool) {
+	t.Helper()
+	s, now, _ := openTest(t)
 	site, e := s.CreateSite(testContext, "social", 1, []string{"social.publish.video"})
 	if e != nil {
 		t.Fatal(e)
@@ -95,6 +105,17 @@ func TestSocialPublishAcceptsTypeAndCredentialGrant(t *testing.T) {
 	}))
 	if e != nil {
 		t.Fatal(e)
+	}
+	if expire {
+		*now = now.Add(time.Hour)
+		if err := s.Expire(testContext); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.Get(testContext, site.ID, o.JobID)
+		if err != nil || got.Status != "FAILED" || got.Error == nil || got.Error.Code != "OUTCOME_UNKNOWN" {
+			t.Fatalf("expired after grant: %v %+v", err, got)
+		}
+		return
 	}
 	if e := s.CompleteSocial(testContext, p, session, o.Fence, o.JobID, SocialResult{MessageID: "42", ChatID: "-100123"}); e != nil {
 		t.Fatal(e)

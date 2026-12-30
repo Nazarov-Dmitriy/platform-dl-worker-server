@@ -1,0 +1,14 @@
+[Unit]
+Description=LRIGHT Telegram video reserve
+After=docker.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/worker-server/deploy/social-reserve
+EnvironmentFile=/etc/lright/social-reserve.conf
+ExecStart=/bin/sh ./run-once.sh --automatic
+TimeoutStartSec=infinity
+TimeoutStopSec=90
+KillMode=mixed
