@@ -13,6 +13,26 @@
 Сервис работает в фоне с отключаемым автозапуском; управление через веб-панель,
 аккаунты владельца и операторов. Подключения localhost / LAN / HTTPS.
 
+## Выпустить новую версию
+
+Скопируйте в PowerShell и вставьте. Скрипт сам возьмёт следующий номер после последнего `worker-v*` и отправит тег на GitHub.
+
+Посмотреть следующий номер:
+
+```powershell
+cd "G:\my project\worker-server"
+powershell -ExecutionPolicy Bypass -File .\scripts\release.ps1
+```
+
+Выпустить:
+
+```powershell
+cd "G:\my project\worker-server"
+powershell -ExecutionPolicy Bypass -File .\scripts\release.ps1 -Push
+```
+
+После выпуска GitHub соберёт пакет. На сервере обновление ставится в панели: **Обновления → Проверить обновления → Установить обновление**.
+
 ## Состояние
 
 Реализованы диспетчер v2, очередь, WSS-обработчики, HLS-упаковка, загрузки
@@ -27,6 +47,7 @@
 устройств и подтверждение публикации имеют отдельное назначение в контракте v2.
 
 - [Короткая инструкция запуска Windows / Mac / Linux](docs/instruction/quick-start.md).
+- [Выпустить новую версию](#выпустить-новую-версию).
 - [План работ](docs/plan/worker-plan.md).
 - [Сборка и локальный запуск диспетчера](docs/instruction/dispatcher-development.md).
 - [Запуск обработчика](docs/instruction/processor-development.md).
