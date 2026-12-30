@@ -13,10 +13,10 @@ HASH = {"type": "string", "pattern": "^[a-f0-9]{64}$"}
 BYTES = {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
 PATH = {"type": "string", "maxLength": 240,
         "pattern": r"^(?!.*(?:^|/)\.{1,2}(?:/|$))[A-Za-z0-9_-]+(?:[./][A-Za-z0-9_-]+)*$"}
-OP = {"enum": ["media.transcode", "media.transcribe", "media.subtitles"]}
+OP = {"enum": ["media.transcode", "media.transcribe", "media.subtitles", "social.prepare.video"]}
 # Site permissions are independent from job types and compute capabilities:
 # diagnostics.collect is a diagnostic ingress permission, never a media job.
-SITE_OP = {"enum": ["media.transcode", "media.transcribe", "media.subtitles"]}
+SITE_OP = {"enum": ["media.transcode", "media.transcribe", "media.subtitles", "social.prepare.video"]}
 STAGE = {"enum": ["WAITING_SOURCE", "DOWNLOADING", "ANALYZING", "TRANSCODING",
                    "TRANSCRIBING", "TRANSLATING", "PACKAGING", "WAITING_UPLOAD",
                    "UPLOADING", "WAITING_PUBLICATION", "STOPPING"]}
@@ -110,6 +110,11 @@ def build():
         variants.append(obj({**base, "type": const(operation), "params": params},
                             ["protocolVersion", "id", "source", "maxOutputBytes",
                              "maxDurationSeconds", "type", "params"]))
+    prepare = {key: value for key, value in base.items() if key != "processingPrefix"}
+    prepare["maxOutputBytes"] = {**BYTES, "minimum": 1}
+    variants.append(obj({**prepare, "type": const("social.prepare.video"),
+                         "params": obj({"quality": {"enum": ["LOW", "MEDIUM", "HIGH"]}})},
+                        ["protocolVersion", "id", "source", "maxOutputBytes", "maxDurationSeconds", "type", "params"]))
     d["JobRequest"] = {"oneOf": variants}
     d["Step"] = {"oneOf": [
         obj({"name": TEXT, "language": LANG, "status": const(status),
@@ -119,7 +124,7 @@ def build():
     ]}
     d["File"] = obj({"path": PATH, "bytes": BYTES, "sha256": HASH,
                      "contentType": TEXT,
-                     "kind": {"enum": ["MASTER", "PLAYLIST", "SEGMENT", "SUBTITLE", "TRANSCRIPT"]},
+                     "kind": {"enum": ["MASTER", "PLAYLIST", "SEGMENT", "SUBTITLE", "TRANSCRIPT", "MP4"]},
                      "language": LANG}, ["path", "bytes", "sha256", "contentType", "kind"])
     d["Rendition"] = obj({"quality": {"enum": ["P480", "P720", "P1080"]},
                           "width": {"type": "integer", "minimum": 2},
@@ -206,7 +211,7 @@ def build():
                                     "recognitionLanguages": arr(LANG, 0, 200, True),
                                     "translationDirections": arr(ref("LanguagePair"), 0, 10000, True),
                                     "autoDetect": {"type": "boolean"},
-                                    "formats": arr({"enum": ["text", "vtt", "srt", "hls"]}, 1, 4, True),
+                                    "formats": arr({"enum": ["text", "vtt", "srt", "hls", "mp4"]}, 1, 5, True),
                                     "availability": {"enum": ["ONLINE", "OFFLINE", "NOT_INSTALLED"]},
                                     "profilePolicies": arr({"enum": ["X264_EXACT", "HARDWARE_ALLOWED"]}, 0, 2, True)})
     d["OperationCapability"]["properties"]["inputKinds"] = arr({"enum": ["video", "vtt"]}, 0, 2, True)

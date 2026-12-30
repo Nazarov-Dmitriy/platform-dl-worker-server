@@ -113,9 +113,13 @@ async function run() {
   );
   if (work.maxDurationSeconds && probe.duration > work.maxDurationSeconds)
     throw new Error("DURATION_LIMIT");
+  threads = Math.max(1, Math.min(1024, Number(work.cpuThreads) || 2));
+  if (work.socialQuality) {
+    await prepareSocialMp4(probe);
+    return;
+  }
   const profile: Profile = work.profile;
   const plan = decidePlan(probe, profile);
-  threads = Math.max(1, Math.min(1024, Number(work.cpuThreads) || 2));
   const needsEncoding = plan.some(item => item.mode === "ENCODE");
   if (needsEncoding) {
     const requested = work.videoMode || "auto";
@@ -251,6 +255,48 @@ function runFfmpeg(
     join(dir, "seg_%05d.ts"),
     join(dir, "index.m3u8"),
   );
+  return encodeMp4OrHls(args, probe.duration, onProgress);
+}
+
+async function prepareSocialMp4(probe: ReturnType<typeof parseProbe>) {
+  const qualities: Record<string, [number, number, number, number]> = {
+    LOW: [854, 480, 800, 96],
+    MEDIUM: [1280, 720, 1400, 128],
+    HIGH: [1920, 1080, 2000, 160],
+  };
+  const quality = qualities[work.socialQuality];
+  if (!quality || !Number.isFinite(probe.duration) || probe.duration <= 0 ||
+      !Number.isFinite(probe.width) || probe.width < 2 || !Number.isFinite(probe.height) || probe.height < 2) {
+    throw new Error("INVALID_VIDEO");
+  }
+  const [long, short, videoKbps, audioKbps] = quality;
+  const rotated = probe.rotate % 180 !== 0;
+  const width = rotated ? probe.height : probe.width;
+  const height = rotated ? probe.width : probe.height;
+  const scale = Math.min(1, long / Math.max(width, height), short / Math.min(width, height));
+  const outputWidth = Math.max(2, Math.floor(width * scale / 2) * 2);
+  const outputHeight = Math.max(2, Math.floor(height * scale / 2) * 2);
+  const hdr = probe.colorTransfer === "smpte2084" || probe.colorTransfer === "arib-std-b67";
+  const toneMap = hdr
+    ? "zscale=transfer=linear:npl=100,format=gbrpf32le,tonemap=mobius:desat=2,zscale=primaries=bt709:transfer=bt709:matrix=bt709:range=limited,"
+    : "";
+  process.send?.({ type: "encoder", encoder: "libx264" });
+  let sequence = 0;
+  await encodeMp4OrHls([
+    "-progress", "pipe:1", "-nostats", "-hide_banner", "-y",
+    "-protocol_whitelist", "file,pipe", "-threads", String(threads), "-filter_threads", "1",
+    "-i", work.source, "-map", "0:V:0", "-map", "0:a:0?", "-map_metadata", "-1",
+    "-vf", `${toneMap}scale=${outputWidth}:${outputHeight},format=yuv420p`,
+    "-c:v", "libx264", "-threads", String(threads), "-preset", "veryfast",
+    "-b:v", videoKbps + "k", "-maxrate", videoKbps + "k", "-bufsize", 2 * videoKbps + "k",
+    "-c:a", "aac", "-b:a", audioKbps + "k", "-ac", "2",
+    ...(hdr ? ["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv"] : []),
+    "-movflags", "+faststart", "-f", "mp4", join(work.outDir, "video.mp4"),
+  ], probe.duration, (progress) => process.send?.({ type: "progress", sequence: ++sequence, progress }));
+  process.send?.({ type: "packaged", duration: probe.duration }, undefined, undefined, () => exit(0));
+}
+
+function encodeMp4OrHls(args: string[], duration: number, onProgress: (fraction: number) => void) {
   return new Promise<void>((resolve, reject) => {
     ffmpegProc = spawn(work.ffmpeg, args, {
       stdio: ["ignore", "pipe", "pipe"],
@@ -260,7 +306,7 @@ function runFfmpeg(
     if (ffmpegProc.pid) {
       try { setPriority(ffmpegProc.pid, constants.priority.PRIORITY_BELOW_NORMAL); } catch {}
     }
-    const progress = new VideoProgress(probe.duration, onProgress);
+    const progress = new VideoProgress(duration, onProgress);
     ffmpegProc.stdout?.on("data", chunk => progress.push(chunk.toString()));
     ffmpegProc.stderr?.resume();
     ffmpegProc.on("error", reject);

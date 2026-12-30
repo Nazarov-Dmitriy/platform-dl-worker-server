@@ -180,3 +180,31 @@ func TestSiteCapabilitiesIncludeSocialPublish(t *testing.T) {
 		t.Fatalf("%+v", ops)
 	}
 }
+
+func TestSocialPrepareUsesTranscodeSiteGrant(t *testing.T) {
+	s, _, _ := openTest(t)
+	site, e := s.CreateSite(testContext, "social-prep", 1, []string{"media.transcode"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	caps := []Capability{{
+		Code: "social.prepare.video", RecognitionLanguages: []string{}, TranslationDirections: []Pair{},
+		AutoDetect: false, Formats: []string{"mp4"}, Availability: "ONLINE", ProfilePolicies: []string{},
+	}}
+	d, e := s.CreateDevice(testContext, "pc", caps)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, _, e = s.IssueToken(testContext, "DEVICE", d.ID); e != nil {
+		t.Fatal(e)
+	}
+	var job JobRequest
+	if e = json.Unmarshal(readFixture(t, "valid/job-social-prepare.json").Value, &job); e != nil {
+		t.Fatal(e)
+	}
+	job.ID = UUID()
+	view, created, e := s.Submit(testContext, site.ID, encode(job))
+	if e != nil || !created || view.Status != "QUEUED" {
+		t.Fatalf("submit: %v created=%v status=%s err=%v", e, created, view.Status, view.Error)
+	}
+}

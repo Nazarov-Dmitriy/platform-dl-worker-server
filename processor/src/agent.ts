@@ -224,6 +224,17 @@ export class Agent {
       availability: "ONLINE",
       profilePolicies: [],
     });
+    if (this.ffmpeg && !this.config.testExecutor) {
+      out.push({
+        code: "social.prepare.video",
+        recognitionLanguages: [],
+        translationDirections: [],
+        autoDetect: false,
+        formats: ["mp4"],
+        availability: "ONLINE",
+        profilePolicies: [],
+      });
+    }
     return this.reserve ? out.filter((cap) => cap.code === "social.publish.video") : out;
   }
   hasRecognition() {
@@ -435,6 +446,7 @@ export class Agent {
         canGenerate ||
         job.type === "social.publish.video" ||
         (this.config.testExecutor && job.type === "media.transcode") ||
+        (this.ffmpeg && !this.config.testExecutor && job.type === "social.prepare.video") ||
         (this.ffmpeg && job.type === "media.transcode") ||
         (vttTranslate && this.hasTranslation()) ||
         (this.hasRecognition() &&
@@ -886,9 +898,10 @@ export class Agent {
       files.push({ path: "image.png", bytes: statSync(image).size, sha256: await sha256File(image), contentType: "image/png", kind: "IMAGE" });
       steps.push({ name: "generation", status: "SUCCEEDED" });
     }
-    if (job.type === "media.transcode") {
+    if (job.type === "media.transcode" || job.type === "social.prepare.video") {
+      const prepare = job.type === "social.prepare.video";
       r.stage = "TRANSCODING";
-      const hlsDir = join(outDir, "hls");
+      const videoDir = prepare ? outDir : join(outDir, "hls");
       await new Promise<void>((resolve, reject) => {
         r.executor = new Executor(
           3600000,
@@ -911,7 +924,8 @@ export class Agent {
           new URL("./video-child.js", import.meta.url),
           {
             source: dest,
-            outDir: hlsDir,
+            outDir: videoDir,
+            socialQuality: prepare ? job.params.quality : undefined,
             profile: job.params.profile,
             maxDurationSeconds: job.maxDurationSeconds,
             maxOutputBytes: job.maxOutputBytes,
@@ -926,7 +940,12 @@ export class Agent {
           if (!packaged && !r.ending) reject(new Error("EXECUTOR_EXITED"));
         });
       });
-      files.push(...(await listPackage(hlsDir)));
+      if (prepare) {
+        const video = join(outDir, "video.mp4");
+        files.push({ path: "video.mp4", bytes: statSync(video).size, sha256: await sha256File(video), contentType: "video/mp4", kind: "MP4" });
+      } else {
+        files.push(...(await listPackage(videoDir)));
+      }
       steps.push({ name: "video", status: "SUCCEEDED" });
     }
     const speechParams =

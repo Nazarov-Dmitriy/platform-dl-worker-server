@@ -295,7 +295,7 @@ function drawJobs(jobs = []) {
     const row = document.createElement("tr");
     const name = document.createElement("td");
     const title = document.createElement("strong");
-    title.textContent = ({ "media.transcode": "Обработка видео", "media.transcribe": "Распознавание речи", "media.subtitles": "Субтитры", "social.publish.video": "Публикация видео" })[job.type] || "Обработка медиа";
+    title.textContent = ({ "media.transcode": "Обработка видео", "media.transcribe": "Распознавание речи", "media.subtitles": "Субтитры", "social.publish.video": "Публикация видео", "social.prepare.video": "Подготовка видео" })[job.type] || "Обработка медиа";
     const id = document.createElement("small"); id.textContent = job.id;
     name.append(title, id);
     const stage = document.createElement("td"); stage.textContent = stages[job.stage] || "Подготовка";

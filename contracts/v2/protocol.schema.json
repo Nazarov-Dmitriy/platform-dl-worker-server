@@ -734,6 +734,64 @@
             "params"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "protocolVersion": {
+              "const": "2.0"
+            },
+            "id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "source": {
+              "$ref": "#/$defs/Source"
+            },
+            "maxOutputBytes": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "maxDurationSeconds": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "clientReference": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1000
+            },
+            "type": {
+              "const": "social.prepare.video"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "quality": {
+                  "enum": [
+                    "LOW",
+                    "MEDIUM",
+                    "HIGH"
+                  ]
+                }
+              },
+              "required": [
+                "quality"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "protocolVersion",
+            "id",
+            "source",
+            "maxOutputBytes",
+            "maxDurationSeconds",
+            "type",
+            "params"
+          ],
+          "additionalProperties": false
         }
       ]
     },
@@ -888,7 +946,8 @@
             "SEGMENT",
             "SUBTITLE",
             "TRANSCRIPT",
-            "IMAGE"
+            "IMAGE",
+            "MP4"
           ]
         },
         "language": {
@@ -1492,7 +1551,8 @@
             "media.transcribe",
             "media.subtitles",
             "media.generate",
-            "social.publish.video"
+            "social.publish.video",
+            "social.prepare.video"
           ]
         },
         "status": {
@@ -1782,7 +1842,8 @@
             "media.transcribe",
             "media.subtitles",
             "media.generate",
-            "social.publish.video"
+            "social.publish.video",
+            "social.prepare.video"
           ]
         },
         "recognitionLanguages": {
@@ -1894,7 +1955,7 @@
             "$ref": "#/$defs/OperationCapability"
           },
           "minItems": 0,
-          "maxItems": 5
+          "maxItems": 7
         },
         "diagnosticsCollect": {
           "type": "boolean"
@@ -3944,11 +4005,12 @@
               "media.subtitles",
               "media.generate",
               "diagnostics.collect",
-              "social.publish.video"
+              "social.publish.video",
+              "social.prepare.video"
             ]
           },
           "minItems": 0,
-          "maxItems": 6,
+          "maxItems": 7,
           "uniqueItems": true
         },
         "weight": {
@@ -4241,11 +4303,12 @@
               "media.subtitles",
               "media.generate",
               "diagnostics.collect",
-              "social.publish.video"
+              "social.publish.video",
+              "social.prepare.video"
             ]
           },
           "minItems": 0,
-          "maxItems": 6,
+          "maxItems": 7,
           "uniqueItems": true
         },
         "weight": {
@@ -4329,7 +4392,7 @@
             "$ref": "#/$defs/OperationCapability"
           },
           "minItems": 0,
-          "maxItems": 5
+          "maxItems": 7
         },
         "os": {
           "enum": [

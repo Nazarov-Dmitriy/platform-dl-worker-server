@@ -23,6 +23,7 @@ export type Probe = {
   width: number;
   height: number;
   videoCodec: string;
+  colorTransfer?: string;
   pixFmt: string;
   profile: string;
   fps: number;
@@ -152,6 +153,7 @@ export function parseProbe(raw: string): Probe {
     width: Number(video.width),
     height: Number(video.height),
     videoCodec: String(video.codec_name || ""),
+    colorTransfer: video.color_transfer,
     pixFmt: String(video.pix_fmt || ""),
     profile: String(video.profile || ""),
     fps,

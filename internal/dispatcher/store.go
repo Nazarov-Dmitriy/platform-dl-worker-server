@@ -551,7 +551,7 @@ func (s *Store) Submit(ctx context.Context, site string, raw []byte) (JobView, b
 		if e != nil {
 			return e
 		}
-		if !contains(allowed, req.Type) || !supported {
+		if !sitePermitsOperation(allowed, req.Type) || !supported {
 			view.Status = "REJECTED"
 			view.Error = &APIError{Code: "OPERATION_UNAVAILABLE", Message: "No permitted compatible executor is registered", Permanent: true}
 			view.ManualEntryOffered = req.Type != "media.transcode"

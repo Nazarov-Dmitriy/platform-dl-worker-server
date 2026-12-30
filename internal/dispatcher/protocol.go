@@ -339,7 +339,7 @@ func digest(data []byte) string                      { sum := sha256.Sum256(data
 func canonicalTransform(data []byte) ([]byte, error) { return jcs.Transform(data) }
 var knownSiteOperations = []string{
 	"media.transcode", "media.transcribe", "media.subtitles",
-	"media.generate", "diagnostics.collect", "social.publish.video",
+	"media.generate", "diagnostics.collect", "social.publish.video", "social.prepare.video",
 }
 
 func contains(values []string, value string) bool {
@@ -349,6 +349,13 @@ func contains(values []string, value string) bool {
 		}
 	}
 	return false
+}
+
+func sitePermitsOperation(allowed []string, jobType string) bool {
+	if contains(allowed, jobType) {
+		return true
+	}
+	return jobType == "social.prepare.video" && contains(allowed, "media.transcode")
 }
 func encode(v any) []byte {
 	b, e := json.Marshal(v)
@@ -429,7 +436,7 @@ func (v *Validator) Request(raw []byte) (JobRequest, []byte, string, error) {
 	if r.Type == "media.generate" && r.Source.Kind != "" && (r.Source.Kind != "FILE" || !contains([]string{"image/png", "image/jpeg"}, r.Source.ContentType) || r.Source.Bytes > 32<<20) {
 		return r, nil, "", problem(400, "INVALID_SOURCE", "Generation reference must be a PNG/JPEG FILE up to 32 MiB")
 	}
-	if r.Type == "social.publish.video" && (r.Source.Kind != "FILE" || r.Source.Bytes < 1) {
+	if (r.Type == "social.publish.video" || r.Type == "social.prepare.video") && (r.Source.Kind != "FILE" || r.Source.Bytes < 1) {
 		return r, nil, "", problem(400, "INVALID_SOURCE", "Social video needs a FILE source")
 	}
 	r.ID = strings.ToLower(r.ID)

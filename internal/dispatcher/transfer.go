@@ -670,6 +670,19 @@ func validateManifest(req JobRequest, art Artifact) error {
 			return e
 		}
 	}
+	if req.Type == "social.prepare.video" {
+		if len(art.Manifest.Files) != 1 || art.Manifest.MasterPath != "" || len(art.Manifest.Renditions) != 0 {
+			return problem(400, "INVALID_REQUEST", "Social video preparation must return one MP4")
+		}
+		file := art.Manifest.Files[0]
+		if file.Path != "video.mp4" || file.Kind != "MP4" || file.ContentType != "video/mp4" || file.Bytes < 1 {
+			return problem(400, "INVALID_REQUEST", "Invalid prepared MP4")
+		}
+		if len(art.Manifest.Steps) != 1 || art.Manifest.Steps[0].Name != "video" ||
+			art.Manifest.Steps[0].Status != "SUCCEEDED" || art.Manifest.Steps[0].Error != nil {
+			return problem(400, "INVALID_REQUEST", "Video step must succeed")
+		}
+	}
 	if req.Type == "media.generate" {
 		if len(art.Manifest.Files) != 1 || art.Manifest.Files[0].Kind != "IMAGE" || art.Manifest.Files[0].ContentType != "image/png" {
 			return problem(400, "INVALID_REQUEST", "Generation must return one PNG image")
