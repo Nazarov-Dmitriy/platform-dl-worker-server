@@ -15,10 +15,9 @@
 
 ## сборка
 
-```powershell
+`powershell`
 cd .\processor\
 npm run desktop:pack
-```
 
 ## Выпустить новую версию
 
@@ -33,10 +32,10 @@ powershell -ExecutionPolicy Bypass -File .\scripts\release.ps1
 
 Выпустить:
 
-```powershell
+`powershell`
+
 cd "G:\my project\worker-server"
 powershell -ExecutionPolicy Bypass -File .\scripts\release.ps1 -Push
-```
 
 После выпуска GitHub соберёт пакет. На сервере обновление ставится в панели: **Обновления → Проверить обновления → Установить обновление**.
 
