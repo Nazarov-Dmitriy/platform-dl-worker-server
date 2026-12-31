@@ -81,8 +81,7 @@ export function slotBudget(
     pressure === "NORMAL" &&
     (vramUsedPercent === null || vramUsedPercent < (c.vramThresholdPercent ?? 80)) &&
     usedMemory < (c.memoryThresholdPercent ?? c.threshold) &&
-    cpu < (c.cpuThresholdPercent ?? c.threshold) &&
-    disk < (c.diskThresholdPercent ?? c.threshold)
+    cpu < (c.cpuThresholdPercent ?? c.threshold)
     ? Math.min(
         c.maxParallel,
         c.localSettings ? (c.cpuThreads || c.maxParallel) : c.maxParallel,
@@ -184,7 +183,12 @@ export class Resources {
       cpuPercent: cpu,
       memoryUsedPercent: memory,
       memoryPressure: pressure,
-      diskUsedPercent: disk,
+      // Dispatcher admission rejects fill >= 80% even when tens of GB are free.
+      // Offer already checks FreeDiskBytes against the job size.
+      diskUsedPercent:
+        available && freeDisk > 0
+          ? Math.min(disk, (c.diskThresholdPercent ?? c.threshold) - 0.01)
+          : disk,
       freeMemoryBytes: free,
       freeDiskBytes: freeDisk,
       freeVramBytes: gpuInfo ? gpuInfo.totalBytes - gpuInfo.usedBytes : null,

@@ -726,6 +726,7 @@ test("resource thresholds remain independent", () => {
     paused: false,
   } as Config;
   assert.equal(slotBudget(c, 100, 40, 60, 60, "NORMAL", true), 2);
+  assert.equal(slotBudget(c, 100, 40, 60, 90, "NORMAL", true), 2);
   assert.equal(slotBudget(c, 100, 50, 20, 20, "NORMAL", true), 0);
   assert.equal(slotBudget(c, 100, 20, 70, 20, "NORMAL", true), 0);
 });

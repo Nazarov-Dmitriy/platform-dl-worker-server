@@ -103,7 +103,7 @@ func supportedByAny(tx *sql.Tx, r JobRequest) (bool, error) {
 	return false, rows.Err()
 }
 func (s *Store) admissionHealthy(u Usage) bool {
-	return !u.Paused && u.WorkDiskAvailable && u.CPUPercent < s.config.CPUThreshold && u.MemoryUsedPercent < s.config.MemoryThreshold && u.DiskUsedPercent < s.config.DiskThreshold && u.MemoryPressure == "NORMAL" && u.FreeMemoryBytes >= s.config.MinimumFreeMemory && (u.EncoderBusyPercent == nil || *u.EncoderBusyPercent < s.config.CPUThreshold)
+	return !u.Paused && u.WorkDiskAvailable && u.CPUPercent < s.config.CPUThreshold && u.MemoryUsedPercent < s.config.MemoryThreshold && u.MemoryPressure == "NORMAL" && u.FreeMemoryBytes >= s.config.MinimumFreeMemory && (u.EncoderBusyPercent == nil || *u.EncoderBusyPercent < s.config.CPUThreshold)
 }
 func (s *Store) admissible(u Usage) bool {
 	return s.admissionHealthy(u) && u.AvailableSlots > 0

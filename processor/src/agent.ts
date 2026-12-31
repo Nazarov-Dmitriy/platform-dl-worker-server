@@ -1421,7 +1421,9 @@ export class Agent {
       };
     } else {
       result = await sendTelegramVideo({
-        apiRoot: process.env.TELEGRAM_BOT_API_URL || "http://127.0.0.1:8081",
+        apiRoot:
+          process.env.TELEGRAM_BOT_API_URL ||
+          (this.reserve ? "http://127.0.0.1:8081" : "https://api.telegram.org"),
         token,
         chatId: String(publish.chatId || ""),
         filePath: dest,

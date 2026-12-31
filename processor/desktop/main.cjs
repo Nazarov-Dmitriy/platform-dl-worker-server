@@ -40,6 +40,7 @@ const {
   speechReadiness,
   commandAvailable,
   detectGpu,
+  siblingFfprobe,
 } = require("./readiness.cjs");
 const { CiRunner, validateCiSettings } = require("./ci-runner.cjs");
 const { inspectWslDisk, retargetWslDisk } = require("./ci-wsl.cjs");
@@ -394,6 +395,59 @@ function checkReadiness(capability) {
   atomic("settings.json", JSON.stringify(saved, null, 2));
   return { capability, ...entry };
 }
+function resolveOnPath(bin) {
+  if (typeof bin === "string" && (bin.includes("/") || bin.includes("\\"))) return bin;
+  const name = typeof bin === "string" && bin ? bin : "ffmpeg";
+  try {
+    const locator = process.platform === "win32" ? "where.exe" : "which";
+    const out = execFileSync(locator, [name], {
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 4000,
+      stdio: ["ignore", "pipe", "ignore"],
+    })
+      .trim()
+      .split(/\r?\n/)[0];
+    return out || name;
+  } catch {
+    return name;
+  }
+}
+
+// Explorer/Electron on Windows do not inherit HKCU Path. Without this, the
+// agent hello omits social.prepare.video even when the video chip is green.
+function persistVideoBins() {
+  refreshToolPath();
+  const configPath = join(directory, "config.json");
+  if (!existsSync(configPath)) return;
+  let config;
+  try {
+    config = JSON.parse(readFileSync(configPath, "utf8"));
+  } catch {
+    return;
+  }
+  const ffmpeg = resolveOnPath(
+    typeof config.ffmpeg === "string" && config.ffmpeg ? config.ffmpeg : currentFfmpeg(),
+  );
+  const ffprobe = resolveOnPath(
+    typeof config.ffprobe === "string" && config.ffprobe
+      ? config.ffprobe
+      : siblingFfprobe(ffmpeg),
+  );
+  if (!commandAvailable(ffmpeg, ["-version"]) || !commandAvailable(ffprobe, ["-version"]))
+    return;
+  config.ffmpeg = ffmpeg;
+  config.ffprobe = ffprobe;
+  atomic("config.json", JSON.stringify(config, null, 2));
+  saved.ffmpeg = ffmpeg;
+  saved.ffprobe = ffprobe;
+  const video = { ...videoReadiness(ffmpeg), checkedAt: Date.now() };
+  saved.readiness = { ...(saved.readiness || {}), video };
+  try {
+    atomic("settings.json", JSON.stringify(saved, null, 2));
+  } catch {}
+}
+
 function refreshToolPath() {
   if (process.platform !== "win32") {
     const parts = new Set((process.env.PATH || "").split(delimiter).filter(Boolean));
@@ -672,6 +726,7 @@ async function start() {
     throw Error("Сначала сохраните подключение.");
   if (!safeStorage.isEncryptionAvailable())
     throw Error("Защищённое хранилище ОС недоступно.");
+  persistVideoBins();
   const token = safeStorage.decryptString(
     readFileSync(join(directory, "credential.bin")),
   );
@@ -841,9 +896,9 @@ else {
       saved = { ...saved, launch, launchPrefsVersion };
       try { atomic("settings.json", JSON.stringify(saved, null, 2)); } catch {}
     }
-    // A Finder launch has no shell PATH; Homebrew installs must still be found.
+    // A Finder / Explorer launch has no shell PATH; ffmpeg and Homebrew must still be found.
+    refreshToolPath();
     if (process.platform === "darwin") {
-      refreshToolPath();
       // Electron knows the login launch only after `ready`; without this a Mac
       // started at login would pop the window over the user's desktop.
       if (!backgroundLaunch)
