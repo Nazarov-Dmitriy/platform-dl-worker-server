@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { detectHardwareEncoder, selectVideoEncoder, videoCodecArgs } from "../encoding.js";
+import { detectHardwareEncoder, selectVideoEncoder, socialVideoCodecArgs, videoCodecArgs } from "../encoding.js";
 
 test("video preference respects the requested profile and available encoder", () => {
   assert.equal(selectVideoEncoder("auto", "HARDWARE_ALLOWED", "h264_nvenc"), "h264_nvenc");
@@ -39,4 +39,20 @@ test("NVENC, VideoToolbox and CPU receive separate rate control options", () => 
   assert.equal(mac[mac.indexOf("-b:v") + 1], "1200k");
   assert.equal(mac[mac.indexOf("-maxrate") + 1], "1800k");
   assert.equal(mac[mac.indexOf("-bufsize") + 1], "3600k");
+});
+
+test("social prepare uses the same encoder choice with a capped bitrate", () => {
+  const cpu = socialVideoCodecArgs("libx264", 800, 4);
+  assert.equal(cpu[cpu.indexOf("-c:v") + 1], "libx264");
+  assert.equal(cpu[cpu.indexOf("-b:v") + 1], "800k");
+  assert.equal(cpu[cpu.indexOf("-maxrate") + 1], "800k");
+  const gpu = socialVideoCodecArgs("h264_nvenc", 2000, 4);
+  assert.equal(gpu[gpu.indexOf("-c:v") + 1], "h264_nvenc");
+  assert.equal(gpu[gpu.indexOf("-rc") + 1], "cbr");
+  assert.equal(gpu[gpu.indexOf("-b:v") + 1], "2000k");
+  assert.ok(!gpu.includes("libx264"));
+  const mac = socialVideoCodecArgs("h264_videotoolbox", 1400, 4);
+  assert.equal(mac[mac.indexOf("-c:v") + 1], "h264_videotoolbox");
+  assert.equal(mac[mac.indexOf("-allow_sw") + 1], "0");
+  assert.equal(mac[mac.indexOf("-b:v") + 1], "1400k");
 });

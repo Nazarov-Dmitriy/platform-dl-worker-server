@@ -1,4 +1,4 @@
-import { detectHardwareEncoder, selectVideoEncoder, videoCodecArgs } from "./encoding.js";
+import { detectHardwareEncoder, selectVideoEncoder, socialVideoCodecArgs, videoCodecArgs } from "./encoding.js";
 import { setPriority, constants } from "node:os";
 import { VideoProgress } from "./video-progress.js";
 import { performance } from "node:perf_hooks";
@@ -115,6 +115,17 @@ async function run() {
     throw new Error("DURATION_LIMIT");
   threads = Math.max(1, Math.min(1024, Number(work.cpuThreads) || 2));
   if (work.socialQuality) {
+    const requested = work.videoMode || "auto";
+    const hardware = requested !== "cpu" ? detectHardwareEncoder(work.ffmpeg) : undefined;
+    try {
+      encoder = selectVideoEncoder(requested, "HARDWARE_ALLOWED", hardware);
+    } catch (error) {
+      if (error instanceof Error && error.message === "GPU_UNAVAILABLE") {
+        const name = process.platform === "darwin" ? "VideoToolbox" : "NVENC";
+        throw new Error("Аппаратное кодирование " + name + " недоступно. Выберите «Автоматически» или «Процессор».");
+      }
+      throw error;
+    }
     await prepareSocialMp4(probe);
     return;
   }
@@ -280,15 +291,14 @@ async function prepareSocialMp4(probe: ReturnType<typeof parseProbe>) {
   const toneMap = hdr
     ? "zscale=transfer=linear:npl=100,format=gbrpf32le,tonemap=mobius:desat=2,zscale=primaries=bt709:transfer=bt709:matrix=bt709:range=limited,"
     : "";
-  process.send?.({ type: "encoder", encoder: "libx264" });
+  process.send?.({ type: "encoder", encoder });
   let sequence = 0;
   await encodeMp4OrHls([
     "-progress", "pipe:1", "-nostats", "-hide_banner", "-y",
     "-protocol_whitelist", "file,pipe", "-threads", String(threads), "-filter_threads", "1",
     "-i", work.source, "-map", "0:V:0", "-map", "0:a:0?", "-map_metadata", "-1",
     "-vf", `${toneMap}scale=${outputWidth}:${outputHeight},format=yuv420p`,
-    "-c:v", "libx264", "-threads", String(threads), "-preset", "veryfast",
-    "-b:v", videoKbps + "k", "-maxrate", videoKbps + "k", "-bufsize", 2 * videoKbps + "k",
+    ...socialVideoCodecArgs(encoder, videoKbps, threads),
     "-c:a", "aac", "-b:a", audioKbps + "k", "-ac", "2",
     ...(hdr ? ["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv"] : []),
     "-movflags", "+faststart", "-f", "mp4", join(work.outDir, "video.mp4"),

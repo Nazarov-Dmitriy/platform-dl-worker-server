@@ -36,3 +36,14 @@ export function videoCodecArgs(encoder: string, preset: string, crf: number, bit
     "-b:v", bitrate + "k", "-maxrate", Math.round(bitrate * 1.5) + "k", "-bufsize", (bitrate * 3) + "k"] :
     ["-c:v", "libx264", "-preset", preset, "-crf", String(crf), "-threads", String(threads)];
 }
+
+/** Bitrate ladder for social mp4. Same videoMode as lesson transcode. */
+export function socialVideoCodecArgs(encoder: string, videoKbps: number, threads: number) {
+  const rate = videoKbps + "k";
+  const buf = 2 * videoKbps + "k";
+  if (encoder === "h264_videotoolbox")
+    return ["-c:v", encoder, "-allow_sw", "0", "-b:v", rate, "-maxrate", rate, "-bufsize", buf];
+  if (encoder === "h264_nvenc")
+    return ["-c:v", encoder, "-preset", "p5", "-rc", "cbr", "-b:v", rate, "-maxrate", rate, "-bufsize", buf];
+  return ["-c:v", "libx264", "-threads", String(threads), "-preset", "veryfast", "-b:v", rate, "-maxrate", rate, "-bufsize", buf];
+}
