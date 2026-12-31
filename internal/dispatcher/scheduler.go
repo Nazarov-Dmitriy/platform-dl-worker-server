@@ -13,11 +13,7 @@ import (
 
 func compatible(r JobRequest, caps []Capability, online bool) bool {
 	for _, c := range caps {
-		prepareViaTranscode := r.Type == "social.prepare.video" && c.Code == "media.transcode"
-		if !prepareViaTranscode && (c.Code != r.Type || c.Availability == "NOT_INSTALLED" || online && c.Availability != "ONLINE") {
-			continue
-		}
-		if c.Availability == "NOT_INSTALLED" || online && c.Availability != "ONLINE" {
+		if c.Code != r.Type || c.Availability == "NOT_INSTALLED" || online && c.Availability != "ONLINE" {
 			continue
 		}
 		if r.Type == "media.generate" {
@@ -26,17 +22,8 @@ func compatible(r JobRequest, caps []Capability, online bool) bool {
 			}
 			continue
 		}
-		if r.Type == "social.publish.video" {
+		if r.Type == "social.publish.video" || r.Type == "social.prepare.video" {
 			if contains(c.Formats, "mp4") {
-				return true
-			}
-			continue
-		}
-		if r.Type == "social.prepare.video" {
-			if c.Code == "social.prepare.video" && contains(c.Formats, "mp4") {
-				return true
-			}
-			if c.Code == "media.transcode" && contains(c.Formats, "hls") {
 				return true
 			}
 			continue
