@@ -774,6 +774,49 @@
                     "MEDIUM",
                     "HIGH"
                   ]
+                },
+                "crop": {
+                  "type": "object",
+                  "properties": {
+                    "x": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 2147483647
+                    },
+                    "y": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 2147483647
+                    },
+                    "width": {
+                      "type": "integer",
+                      "minimum": 2,
+                      "maximum": 2147483647,
+                      "multipleOf": 2
+                    },
+                    "height": {
+                      "type": "integer",
+                      "minimum": 2,
+                      "maximum": 2147483647,
+                      "multipleOf": 2
+                    },
+                    "format": {
+                      "enum": [
+                        "original",
+                        "16:9",
+                        "1:1",
+                        "9:16"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "x",
+                    "y",
+                    "width",
+                    "height",
+                    "format"
+                  ],
+                  "additionalProperties": false
                 }
               },
               "required": [
@@ -1877,7 +1920,8 @@
               "srt",
               "hls",
               "png",
-              "mp4"
+              "mp4",
+              "mp4-crop"
             ]
           },
           "minItems": 1,

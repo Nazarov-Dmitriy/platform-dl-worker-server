@@ -8,6 +8,7 @@
       "objectName": "uploads/video.mp4",
       "revision": "33333333-3333-4333-8333-333333333333",
       "bytes": 1048576,
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "contentType": "video/mp4",
       "role": "UPLOAD",
       "kind": "FILE"

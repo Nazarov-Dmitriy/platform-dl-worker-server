@@ -264,8 +264,10 @@ function hasFfmpeg() {
     return false;
   }
 }
-test(
-  "full FILE transcode downloads, packages, uploads and publishes",
+for (const prepare of [false, true, "detail"] as const) test(
+  prepare === "detail" ? "social preparation preserves crop resolution in maximum detail"
+    : prepare ? "social preparation crops and uploads an MP4 with sound before publication"
+    : "full FILE transcode downloads, packages, uploads and publishes",
   { skip: !executable || !hasFfmpeg(), timeout: 90000 },
   async (t) => {
     const { createHash } = await import("node:crypto");
@@ -280,7 +282,7 @@ test(
           windowsHide: true,
         }),
       );
-    const site = cli("site-create", "-name", "video");
+    const site = cli("site-create", "-name", "video", "-operations", prepare ? "social.prepare.video" : "media.transcode");
     const siteToken = cli(
       "token-issue",
       "-purpose",
@@ -296,7 +298,8 @@ test(
       "-id",
       device.id,
     ).token;
-    const source = join(root, "source.mp4");
+    const source = join(root, prepare ? "source.mov" : "source.mp4");
+    const sourceKey = prepare ? "uploads/video.mov" : "uploads/video.mp4";
     execFileSync(
       "ffmpeg",
       [
@@ -304,7 +307,8 @@ test(
         "-f",
         "lavfi",
         "-i",
-        "testsrc=size=1280x720:rate=30",
+        prepare === "detail" ? "testsrc=size=1200x1600:rate=30"
+          : prepare ? "testsrc=size=720x1280:rate=30" : "testsrc=size=1280x720:rate=30",
         "-f",
         "lavfi",
         "-i",
@@ -332,7 +336,7 @@ test(
     const bytes = read(source);
     const sha = createHash("sha256").update(bytes).digest("hex");
     const objects = new Map<string, Buffer>();
-    objects.set("uploads/video.mp4", bytes);
+    objects.set(sourceKey, bytes);
     const storage = createServer((req, res) => {
       const key = decodeURIComponent((req.url || "/").slice(1));
       if (req.method === "GET") {
@@ -451,7 +455,8 @@ test(
       readFileSync(
         fileURLToPath(
           new URL(
-            "../../../contracts/fixtures/valid/job-video.json",
+            prepare ? "../../../contracts/fixtures/valid/job-social-prepare.json"
+              : "../../../contracts/fixtures/valid/job-video.json",
             import.meta.url,
           ),
         ),
@@ -459,8 +464,18 @@ test(
       ),
     ).value;
     fixture.id = randomUUID();
-    fixture.maxOutputBytes = 0; // Unbounded video output must reach publication.
-    fixture.processingPrefix = "companies/company/courses/course/lessons/lesson/processing/";
+    if (prepare) {
+      fixture.maxOutputBytes = (prepare === "detail" ? 8 : 1) * 1024 * 1024;
+      fixture.params.quality = prepare === "detail" ? "HIGH" : "LOW";
+      fixture.params.crop = prepare === "detail"
+        ? { x: 24, y: 224, width: 1152, height: 1152, format: "1:1" }
+        : { x: 80, y: 416, width: 512, height: 512, format: "1:1" };
+      fixture.source.objectName = sourceKey;
+      fixture.source.contentType = "video/quicktime";
+    } else {
+      fixture.maxOutputBytes = 0;
+      fixture.processingPrefix = "companies/company/courses/course/lessons/lesson/processing/";
+    }
     fixture.source.bytes = bytes.length;
     fixture.source.sha256 = sha;
     delete fixture.params.subtitles;
@@ -495,8 +510,8 @@ test(
                 links: [
                   {
                     path: "source",
-                    objectName: "uploads/video.mp4",
-                    url: objectUrl("uploads/video.mp4"),
+                    objectName: sourceKey,
+                    url: objectUrl(sourceKey),
                     expiresAt: new Date(Date.now() + 3600000).toISOString(),
                     method: "GET",
                     headers: {},
@@ -510,8 +525,10 @@ test(
         }
         if (req.kind === "UPLOAD") {
           const prefix = req.uploadPrefix;
-          assert.ok(prefix.startsWith(fixture.processingPrefix));
-          assert.ok(!prefix.startsWith("jobs/"));
+          if (!prepare) {
+            assert.ok(prefix.startsWith(fixture.processingPrefix));
+            assert.ok(!prefix.startsWith("jobs/"));
+          }
           await fetch(
             base + "/api/v2/site/jobs/" + fixture.id + "/transfer-grants",
             {
@@ -578,11 +595,29 @@ test(
       await fetch(base + "/api/v2/site/jobs/" + fixture.id, { headers })
     ).json();
     assert.equal(done.status, "SUCCEEDED");
-    assert.equal(done.artifact.manifest.renditions[0].mode, "COPY");
-    assert.ok(
-      [...objects.keys()].some((k) => k.endsWith("index.m3u8")),
-      "HLS master was not uploaded",
-    );
+    if (prepare) {
+      assert.equal(done.artifact.manifest.files.length, 1);
+      const file = done.artifact.manifest.files[0];
+      assert.equal(file.path, "video.mp4");
+      assert.equal(file.contentType, "video/mp4");
+      const stored = [...objects].find(([key]) => key.endsWith("/video.mp4"))?.[1];
+      assert.ok(stored);
+      const output = join(root, "prepared.mp4");
+      writeFileSync(output, stored);
+      const probe = JSON.parse(execFileSync("ffprobe", [
+        "-v", "error", "-show_entries", "stream=codec_name,codec_type,width,height", "-of", "json", output,
+      ], { encoding: "utf8", windowsHide: true })).streams;
+      const expectedSize = prepare === "detail" ? 1152 : 480;
+      assert.deepEqual(probe.find((stream: any) => stream.codec_type === "video"),
+        { codec_name: "h264", codec_type: "video", width: expectedSize, height: expectedSize });
+      assert.ok(probe.some((stream: any) => stream.codec_type === "audio" && stream.codec_name === "aac"));
+    } else {
+      assert.equal(done.artifact.manifest.renditions[0].mode, "COPY");
+      assert.ok(
+        [...objects.keys()].some((k) => k.endsWith("index.m3u8")),
+        "HLS master was not uploaded",
+      );
+    }
     await until(() => agent!.journal.state.attempts.length === 0, 20000);
     writeFileSync(join(root, "ok"), "1");
   },

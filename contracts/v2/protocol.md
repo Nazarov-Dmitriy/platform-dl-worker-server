@@ -74,7 +74,12 @@ artifact обязателен для AWAITING_PUBLICATION/PUBLISHING/SUCCEEDED/P
 | type | Обязательный результат | Дополнительное |
 | --- | --- | --- |
 | media.transcode | HLS, profile | subtitles: распознавание + отдельные переведённые дорожки |
-| social.prepare.video | LOW / MEDIUM / HIGH, один video.mp4 | SOURCE + UPLOAD, обычная публикация артефакта |
+| social.prepare.video | LOW / MEDIUM / HIGH, optional crop, one video.mp4 | SOURCE + UPLOAD, standard artifact publication |
+
+For `social.prepare.video`, `params.crop` specifies integer `x`, `y`, even `width` and `height`,
+and `format` (`original`, `16:9`, `1:1`, or `9:16`). Coordinates refer to the displayed frame
+after source rotation and before scaling. The dispatcher assigns crop jobs only to processors
+advertising `mp4-crop` for this operation. Update the dispatcher before upgrading processors.
 | social.publish.video | sendVideo, result.messageId | SOURCE + CREDENTIAL telegram.botToken; без HLS-артефакта |
 | media.transcribe | UTF-8 текст оригинала | Ничего; без таймкодов/перевода/говорящих |
 

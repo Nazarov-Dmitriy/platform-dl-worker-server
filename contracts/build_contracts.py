@@ -112,8 +112,15 @@ def build():
                              "maxDurationSeconds", "type", "params"]))
     prepare = {key: value for key, value in base.items() if key != "processingPrefix"}
     prepare["maxOutputBytes"] = {**BYTES, "minimum": 1}
+    crop = obj({
+        "x": {"type": "integer", "minimum": 0, "maximum": 2147483647},
+        "y": {"type": "integer", "minimum": 0, "maximum": 2147483647},
+        "width": {"type": "integer", "minimum": 2, "maximum": 2147483647, "multipleOf": 2},
+        "height": {"type": "integer", "minimum": 2, "maximum": 2147483647, "multipleOf": 2},
+        "format": {"enum": ["original", "16:9", "1:1", "9:16"]},
+    }, ["x", "y", "width", "height", "format"])
     variants.append(obj({**prepare, "type": const("social.prepare.video"),
-                         "params": obj({"quality": {"enum": ["LOW", "MEDIUM", "HIGH"]}})},
+                         "params": obj({"quality": {"enum": ["LOW", "MEDIUM", "HIGH"]}, "crop": crop}, ["quality"])},
                         ["protocolVersion", "id", "source", "maxOutputBytes", "maxDurationSeconds", "type", "params"]))
     d["JobRequest"] = {"oneOf": variants}
     d["Step"] = {"oneOf": [
@@ -211,7 +218,7 @@ def build():
                                     "recognitionLanguages": arr(LANG, 0, 200, True),
                                     "translationDirections": arr(ref("LanguagePair"), 0, 10000, True),
                                     "autoDetect": {"type": "boolean"},
-                                    "formats": arr({"enum": ["text", "vtt", "srt", "hls", "mp4"]}, 1, 5, True),
+                                    "formats": arr({"enum": ["text", "vtt", "srt", "hls", "mp4", "mp4-crop"]}, 1, 6, True),
                                     "availability": {"enum": ["ONLINE", "OFFLINE", "NOT_INSTALLED"]},
                                     "profilePolicies": arr({"enum": ["X264_EXACT", "HARDWARE_ALLOWED"]}, 0, 2, True)})
     d["OperationCapability"]["properties"]["inputKinds"] = arr({"enum": ["video", "vtt"]}, 0, 2, True)
@@ -563,7 +570,14 @@ def build():
             "url": "https://storage.example.invalid/source?signature=TEST_ONLY",
             "expiresAt": "2026-10-13T09:20:00Z", "method": "GET", "headers": {}}
     grant = {"protocolVersion": VERSION, "requestId": rid, "fence": fence, "links": [link], "page": 0, "lastPage": True}
+    social_source = {**job["source"], "revision": "33333333-3333-4333-8333-333333333333",
+                     "bytes": 1048576}
+    social_prepare = {"protocolVersion": VERSION, "id": "11111111-1111-4111-8111-111111111112",
+                      "type": "social.prepare.video", "source": social_source,
+                      "params": {"quality": "MEDIUM"}, "maxOutputBytes": 1048576,
+                      "maxDurationSeconds": 7200, "clientReference": "social-prepare-1"}
     payloads = [
+        ("job-social-prepare", "JobRequest", social_prepare),
         ("job-video", "JobRequest", job),
         ("job-video-no-output-limit", "JobRequest", {**job, "maxOutputBytes": 0}),
         ("job-video-owned-storage", "JobRequest", {**job, "processingPrefix": "companies/company/courses/course/lessons/lesson/processing/"}),

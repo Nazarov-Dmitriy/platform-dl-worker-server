@@ -282,11 +282,35 @@ async function prepareSocialMp4(probe: ReturnType<typeof parseProbe>) {
   }
   const [long, short, videoKbps, audioKbps] = quality;
   const rotated = probe.rotate % 180 !== 0;
-  const width = rotated ? probe.height : probe.width;
-  const height = rotated ? probe.width : probe.height;
-  const scale = Math.min(1, long / Math.max(width, height), short / Math.min(width, height));
-  const outputWidth = Math.max(2, Math.floor(width * scale / 2) * 2);
-  const outputHeight = Math.max(2, Math.floor(height * scale / 2) * 2);
+  const sourceWidth = rotated ? probe.height : probe.width;
+  const sourceHeight = rotated ? probe.width : probe.height;
+  const crop = work.socialCrop;
+  if (crop !== undefined &&
+      (![crop?.x, crop?.y, crop?.width, crop?.height].every(Number.isSafeInteger) ||
+       crop.x < 0 || crop.y < 0 || crop.width < 2 || crop.height < 2 ||
+       crop.width % 2 !== 0 || crop.height % 2 !== 0 ||
+       crop.x + crop.width > sourceWidth || crop.y + crop.height > sourceHeight)) {
+    throw new Error("INVALID_VIDEO");
+  }
+  const width = crop?.width ?? sourceWidth;
+  const height = crop?.height ?? sourceHeight;
+  const cropFilter = crop ? `crop=${width}:${height}:${crop.x}:${crop.y}:exact=1,` : "";
+  const sampleAspect = crop ? ",setsar=1" : "";
+  const preserveDetail = crop !== undefined && work.socialQuality === "HIGH";
+  const scale = preserveDetail ? 1 :
+    Math.min(1, long / Math.max(width, height), short / Math.min(width, height));
+  let outputWidth = Math.max(2, Math.floor(width * scale / 2) * 2);
+  let outputHeight = Math.max(2, Math.floor(height * scale / 2) * 2);
+  const frameSteps: Record<string, [number, number]> = { "16:9": [32, 18], "1:1": [2, 2], "9:16": [18, 32] };
+  const frameStep = crop && frameSteps[crop.format];
+  if (frameStep && !preserveDetail) {
+    const [stepWidth, stepHeight] = frameStep;
+    const steps = Math.min(Math.floor(outputWidth / stepWidth), Math.floor(outputHeight / stepHeight));
+    if (steps > 0) {
+      outputWidth = steps * stepWidth;
+      outputHeight = steps * stepHeight;
+    }
+  }
   const hdr = probe.colorTransfer === "smpte2084" || probe.colorTransfer === "arib-std-b67";
   const toneMap = hdr
     ? "zscale=transfer=linear:npl=100,format=gbrpf32le,tonemap=mobius:desat=2,zscale=primaries=bt709:transfer=bt709:matrix=bt709:range=limited,"
@@ -297,8 +321,10 @@ async function prepareSocialMp4(probe: ReturnType<typeof parseProbe>) {
     "-progress", "pipe:1", "-nostats", "-hide_banner", "-y",
     "-protocol_whitelist", "file,pipe", "-threads", String(threads), "-filter_threads", "1",
     "-i", work.source, "-map", "0:V:0", "-map", "0:a:0?", "-map_metadata", "-1",
-    "-vf", `${toneMap}scale=${outputWidth}:${outputHeight},format=yuv420p`,
-    ...socialVideoCodecArgs(encoder, videoKbps, threads),
+    "-vf", `${cropFilter}${toneMap}scale=${outputWidth}:${outputHeight},format=yuv420p${sampleAspect}`,
+    ...(preserveDetail
+      ? videoCodecArgs(encoder, "medium", 18, Math.max(8000, Math.round(width * height * 8000 / (1920 * 1080))), threads)
+      : socialVideoCodecArgs(encoder, videoKbps, threads)),
     "-c:a", "aac", "-b:a", audioKbps + "k", "-ac", "2",
     ...(hdr ? ["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv"] : []),
     "-movflags", "+faststart", "-f", "mp4", join(work.outDir, "video.mp4"),

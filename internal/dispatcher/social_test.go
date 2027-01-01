@@ -177,8 +177,31 @@ func TestSiteCapabilitiesIncludeSocialPublish(t *testing.T) {
 		t.Fatal(e)
 	}
 	ops := body["operations"].([]Capability)
-	if len(ops) != 5 || ops[4].Code != "social.publish.video" {
+	if len(ops) != 6 || ops[4].Code != "social.publish.video" || ops[5].Code != "social.prepare.video" {
 		t.Fatalf("%+v", ops)
+	}
+}
+
+func TestSocialCropRequiresCropCapableProcessor(t *testing.T) {
+	var job JobRequest
+	if err := json.Unmarshal(readFixture(t, "valid/job-social-prepare.json").Value, &job); err != nil {
+		t.Fatal(err)
+	}
+	job.Params = json.RawMessage(`{"quality":"MEDIUM","crop":{"x":200,"y":0,"width":720,"height":720,"format":"1:1"}}`)
+	v, err := NewValidator()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := v.Request(encode(job)); err != nil {
+		t.Fatal(err)
+	}
+	capabilities := []Capability{{Code: job.Type, Availability: "ONLINE", Formats: []string{"mp4"}}}
+	if compatible(job, capabilities, true) {
+		t.Fatal("crop assigned to a processor that could ignore it")
+	}
+	capabilities[0].Formats = append(capabilities[0].Formats, "mp4-crop")
+	if !compatible(job, capabilities, true) {
+		t.Fatal("crop rejected by a compatible processor")
 	}
 }
 
@@ -190,7 +213,7 @@ func TestSocialPrepareUsesTranscodeSiteGrant(t *testing.T) {
 	}
 	caps := []Capability{{
 		Code: "social.prepare.video", RecognitionLanguages: []string{}, TranslationDirections: []Pair{},
-		AutoDetect: false, Formats: []string{"mp4"}, Availability: "ONLINE", ProfilePolicies: []string{},
+		AutoDetect: false, Formats: []string{"mp4", "mp4-crop"}, Availability: "ONLINE", ProfilePolicies: []string{},
 	}}
 	d, e := s.CreateDevice(testContext, "pc", caps)
 	if e != nil {
@@ -208,4 +231,15 @@ func TestSocialPrepareUsesTranscodeSiteGrant(t *testing.T) {
 	if e != nil || !created || view.Status != "QUEUED" {
 		t.Fatalf("submit: %v created=%v status=%s err=%v", e, created, view.Status, view.Error)
 	}
+	catalog, e := s.Capabilities(testContext, site.ID)
+	if e != nil {
+		t.Fatal(e)
+	}
+	ops := catalog["operations"].([]Capability)
+	for _, op := range ops {
+		if op.Code == "social.prepare.video" && contains(op.Formats, "mp4-crop") {
+			return
+		}
+	}
+	t.Fatalf("crop capability missing from site catalog: %v", ops)
 }

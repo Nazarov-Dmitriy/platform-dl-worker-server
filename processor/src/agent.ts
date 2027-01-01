@@ -230,7 +230,7 @@ export class Agent {
         recognitionLanguages: [],
         translationDirections: [],
         autoDetect: false,
-        formats: ["mp4"],
+        formats: ["mp4", "mp4-crop"],
         availability: "ONLINE",
         profilePolicies: [],
       });
@@ -925,7 +925,8 @@ export class Agent {
           {
             source: dest,
             outDir: videoDir,
-            socialQuality: prepare ? job.params.quality : undefined,
+            socialQuality: prepare ? (job.params.quality ?? "MEDIUM") : undefined,
+            socialCrop: prepare ? job.params.crop : undefined,
             profile: job.params.profile,
             maxDurationSeconds: job.maxDurationSeconds,
             maxOutputBytes: job.maxOutputBytes,

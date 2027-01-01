@@ -23,7 +23,17 @@ func compatible(r JobRequest, caps []Capability, online bool) bool {
 			continue
 		}
 		if r.Type == "social.publish.video" || r.Type == "social.prepare.video" {
-			if contains(c.Formats, "mp4") {
+			format := "mp4"
+			if r.Type == "social.prepare.video" {
+				var params struct {
+					Crop json.RawMessage `json:"crop"`
+				}
+				_ = json.Unmarshal(r.Params, &params)
+				if len(params.Crop) != 0 {
+					format = "mp4-crop"
+				}
+			}
+			if contains(c.Formats, format) {
 				return true
 			}
 			continue
@@ -773,6 +783,9 @@ func (s *Store) Capabilities(ctx context.Context, site string) (map[string]any, 
 		var allowed []string
 		if e := json.Unmarshal([]byte(opsRaw), &allowed); e != nil {
 			return e
+		}
+		if sitePermitsOperation(allowed, "social.prepare.video") && !contains(allowed, "social.prepare.video") {
+			allowed = append(allowed, "social.prepare.video")
 		}
 		rows, e := tx.Query("SELECT d.capabilities,d.last_seen,d.session_id,EXISTS(SELECT 1 FROM tokens t WHERE t.id=d.session_token AND t.revoked=0) FROM devices d WHERE enabled=1")
 		if e != nil {
